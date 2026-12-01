@@ -79,9 +79,15 @@ always wins, and overriding repository or tag drops the default digest.
 {{- end -}}
 {{- end -}}
 
+{{/*
+The chart's own images are built and pushed with each release, tagged with
+its version. The release pins their digests into the packaged chart
+(ci/pin-images.sh replaces the empty digests below); from source they are
+pulled by tag.
+*/}}
 {{- define "twg.wireguardImage" -}}
-{{- $tag := default "1.0.20260223-20261119" .Values.images.wireguard.tag -}}
-{{- $digest := default "sha256:bb36c8f42b41d7fcc2937f5ff0e6278949a7677af73b7feb8613d1cea44e1752" .Values.images.wireguard.digest -}}
+{{- $tag := default .Chart.Version .Values.images.wireguard.tag -}}
+{{- $digest := default "" .Values.images.wireguard.digest -}}
 {{- include "twg.image" (dict "img" .Values.images.wireguard "repo" "ghcr.io/czprz/twg-wireguard" "tag" $tag "digest" $digest) -}}
 {{- end -}}
 
@@ -94,11 +100,11 @@ always wins, and overriding repository or tag drops the default digest.
 {{/* The Transmission image of the chosen flavor. */}}
 {{- define "twg.transmissionImageRef" -}}
 {{- if eq (include "twg.transmissionFlavor" .) "minimal" -}}
-{{- /* The minimal image's default, on one line (Renovate's twg-transmission
-manager reads it). Through $img: tests/e2e/docker/helpers.bash finds the
-linuxserver default by ".Values.images.transmission "repo"". */ -}}
+{{- /* The minimal image's default, on one line (ci/pin-images.sh pins its
+digest). Through $img: tests/e2e/docker/helpers.bash finds the linuxserver
+default by ".Values.images.transmission "repo"". */ -}}
 {{- $img := .Values.images.transmission -}}
-{{- include "twg.image" (dict "img" $img "repo" "ghcr.io/czprz/twg-transmission" "tag" "4.1.2-20261119" "digest" "sha256:a45b186c448a88cdde3afd7275ec82a25c601bf5b8303d81d8512d4b9c48f87f") -}}
+{{- include "twg.image" (dict "img" $img "repo" "ghcr.io/czprz/twg-transmission" "tag" .Chart.Version "digest" "") -}}
 {{- else -}}
 {{- include "twg.transmissionImage" . -}}
 {{- end -}}

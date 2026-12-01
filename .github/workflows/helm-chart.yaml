@@ -75,6 +75,55 @@ jobs:
           tests/workflow-test.sh
 
 
+  # The chart's own images (image/wireguard, image/transmission), built once
+  # per commit on each architecture and saved as this run's artifact. Every
+  # leak test below loads them, and a release pushes these same images
+  # (helm-release.yml): what ships is what was tested.
+  images:
+    name: images (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+
+      - name: Build the images
+        run: |
+          docker build -t twg-wireguard:ci image/wireguard
+          docker build -t twg-transmission:ci image/transmission
+
+      # Fixable HIGH and CRITICAL vulnerabilities fail the run; the weekly
+      # run rebuilds for Alpine's fixes.
+      - name: Scan the images
+        run: |
+          for image in twg-wireguard:ci twg-transmission:ci; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY}" image \
+              --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$image"
+          done
+        env:
+          # Pinned: the scanner runs with the images and the workflow's token around.
+          TRIVY: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+
+      - name: Save the images
+        run: docker save -o "$RUNNER_TEMP/images.tar" twg-wireguard:ci twg-transmission:ci
+
+      # Kept as long as a release may still publish them (helm-release.yml).
+      - name: Upload the images
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: images-${{ matrix.arch }}
+          path: ${{ runner.temp }}/images.tar
+          retention-days: 90
+          if-no-files-found: error
+
   # Leak tests: try to make traffic escape the tunnel and fail if it does.
   # The Docker test runs on amd64 and arm64 (the images are multi-arch), and
   # once with the sidecar unprivileged (NET_ADMIN + NET_RAW and the
@@ -85,7 +134,7 @@ jobs:
       contents: read
       packages: read
     runs-on: ${{ matrix.runner }}
-    needs: verify
+    needs: [verify, images]
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -109,6 +158,16 @@ jobs:
           TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
 
+      # This commit's images, from the images job: the ones a release pushes.
+      - name: Load the images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: images-${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}
+          path: ${{ runner.temp }}/images
+
+      - name: Load the images into Docker
+        run: docker load -i "$RUNNER_TEMP/images/images.tar"
+
       - name: Load WireGuard kernel module
         run: sudo modprobe wireguard
 
@@ -127,6 +186,7 @@ jobs:
         run: tests/e2e/docker-test.sh
         env:
           SIDECAR: ${{ matrix.sidecar }}
+          SIDECAR_IMAGE: twg-wireguard:ci
           REQUIRE_NATPMP: "1"
           JUNIT_DIR: ${{ runner.temp }}/junit
 
@@ -156,12 +216,12 @@ jobs:
   # its release supports. Each node image is the digest from its kind
   # release notes; kubectl matches the cluster's version.
   e2e-kind:
-    name: e2e-kind (${{ matrix.cni }}, k8s ${{ matrix.k8s }}, helm ${{ matrix.helm }}${{ matrix.upgrade && ', upgrade' || '' }}${{ matrix.sidecar && format(', {0} sidecar', matrix.sidecar) || '' }}${{ matrix.arch && format(', {0}', matrix.arch) || '' }})
+    name: e2e-kind (${{ matrix.cni }}, k8s ${{ matrix.k8s }}, helm ${{ matrix.helm }}${{ matrix.upgrade && ', upgrade' || '' }}${{ matrix.sidecar && format(', {0} sidecar', matrix.sidecar) || '' }}${{ matrix.transmission && format(', {0} transmission', matrix.transmission) || '' }}${{ matrix.arch && format(', {0}', matrix.arch) || '' }})
     permissions:
       contents: read
       packages: read
     runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
-    needs: verify
+    needs: [verify, images]
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -232,6 +292,28 @@ jobs:
             kubectl_sha256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
             helm: v4.3.1
             sidecar: privileged
+          # The minimal Transmission image (images.transmission.flavor=minimal)
+          # on both architectures a release publishes.
+          - cni: kindnet
+            ipv6: 1
+            k8s: "1.37"
+            kind: v0.33.0
+            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+            kubectl: v1.37.0
+            kubectl_sha256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
+            helm: v4.3.1
+            transmission: minimal
+          - cni: kindnet
+            ipv6: 1
+            k8s: "1.37"
+            kind: v0.33.0
+            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+            kubectl: v1.37.0
+            kubectl_sha256: 922df28df248cc00a9e025f947704f1d1482de64ece54cfe57e61f19eaf1eef3
+            helm: v4.3.1
+            runner: ubuntu-24.04-arm
+            arch: arm64
+            transmission: minimal
           # Upgrades from the last release tag, as its users would run them.
           - cni: kindnet
             ipv6: 1
@@ -269,6 +351,16 @@ jobs:
           TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
 
+      # This commit's images, from the images job: the ones a release pushes.
+      - name: Load the images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: images-${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}
+          path: ${{ runner.temp }}/images
+
+      - name: Load the images into Docker
+        run: docker load -i "$RUNNER_TEMP/images/images.tar"
+
       - name: Load WireGuard kernel module
         run: sudo modprobe wireguard
 
@@ -300,6 +392,7 @@ jobs:
         run: |
           go install "sigs.k8s.io/kind@${{ matrix.kind }}"
           KIND="$(go env GOPATH)/bin/kind" NODE_IMAGE="${{ matrix.node }}" tests/e2e/kind-cluster.sh ${{ matrix.cni }}
+          "$(go env GOPATH)/bin/kind" load docker-image twg-wireguard:ci twg-transmission:ci
 
       # The API server validates the manifests, unknown fields included.
       # (The helm test pod needs its ServiceAccount to exist; the cluster
@@ -338,6 +431,8 @@ jobs:
         env:
           IPV6: ${{ matrix.ipv6 }}
           SIDECAR: ${{ matrix.sidecar }}
+          SIDECAR_IMAGE: twg-wireguard:ci
+          TRANSMISSION_IMAGE: ${{ matrix.transmission == 'minimal' && 'twg-transmission:ci' || '' }}
           UPGRADE_FROM: ${{ matrix.upgrade && format('{0}/previous', runner.temp) || '' }}
           UPGRADE_FLAGS: ${{ matrix.upgrade_flags }}
           JUNIT_DIR: ${{ runner.temp }}/junit
@@ -357,7 +452,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: junit-kind-${{ matrix.cni }}-${{ matrix.k8s }}-${{ matrix.helm }}${{ matrix.upgrade && '-upgrade' || '' }}${{ matrix.sidecar && format('-{0}', matrix.sidecar) || '' }}${{ matrix.arch && format('-{0}', matrix.arch) || '' }}
+          name: junit-kind-${{ matrix.cni }}-${{ matrix.k8s }}-${{ matrix.helm }}${{ matrix.upgrade && '-upgrade' || '' }}${{ matrix.sidecar && format('-{0}', matrix.sidecar) || '' }}${{ matrix.transmission && format('-{0}', matrix.transmission) || '' }}${{ matrix.arch && format('-{0}', matrix.arch) || '' }}
           path: ${{ runner.temp }}/junit
           if-no-files-found: ignore
 
@@ -408,7 +503,7 @@ jobs:
   # because GitHub counts a skipped job (e2e after a failed verify) as passed.
   ci-passed:
     if: always()
-    needs: [verify, release-check, e2e-docker, e2e-kind]
+    needs: [verify, images, release-check, e2e-docker, e2e-kind]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

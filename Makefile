@@ -1,6 +1,6 @@
 # Makefile for transmission-wireguard
 
-.PHONY: lint validate test e2e e2e-docker e2e-kind e2e-k3d e2e-upgrade mutation install help
+.PHONY: lint validate test e2e e2e-docker e2e-kind e2e-k3d e2e-upgrade mutation sidecar-image install help
 
 lint:
 	helm lint . --strict -f ci/default-values.yaml
@@ -44,35 +44,44 @@ $(BATS): tests/e2e/package-lock.json
 	npm ci --prefix tests/e2e --no-audit --no-fund
 	touch $@
 
+# The sidecar built from image/wireguard: the chart's own image is published
+# only with a release, so the tests use this commit's.
+SIDECAR_IMAGE ?= twg-wireguard:dev
+export SIDECAR_IMAGE
+sidecar-image:
+	docker build -t $(SIDECAR_IMAGE) image/wireguard
+
 # SIDECAR=unprivileged runs it with NET_ADMIN + NET_RAW instead of privileged.
-e2e-docker: $(BATS)
+e2e-docker: $(BATS) sidecar-image
 	SIDECAR=$(SIDECAR) tests/e2e/docker-test.sh $(BATS_ARGS)
 
 KIND ?= kind
 
 # Starts from a fresh cluster, so a rerun works.
-e2e-kind: $(BATS)
+e2e-kind: $(BATS) sidecar-image
 	$(KIND) delete cluster
 	KIND=$(KIND) tests/e2e/kind-cluster.sh $(CNI)
+	$(KIND) load docker-image $(SIDECAR_IMAGE)
 	IPV6=$(if $(filter kindnet,$(CNI)),1,0) tests/e2e/cluster-test.sh $(BATS_ARGS)
 
 # The same suite on a throwaway k3d cluster (twg-k3d; k3s's own CNI and
 # NetworkPolicy controller, IPv4), for a local run where kind is missing.
 # Leaves your other k3d clusters and ~/.kube/config alone.
 K3D_KUBECONFIG = $(CURDIR)/tests/e2e/.k3d/twg-k3d.kubeconfig
-e2e-k3d: $(BATS)
+e2e-k3d: $(BATS) sidecar-image
 	-tests/e2e/k3d-cluster.sh delete
 	tests/e2e/k3d-cluster.sh
+	k3d image import $(SIDECAR_IMAGE) -c twg-k3d
 	KUBECONFIG=$(K3D_KUBECONFIG) CLUSTER=k3d tests/e2e/cluster-test.sh $(BATS_ARGS)
 
 # Installs the last release tag, upgrades it to this chart, then runs the
 # cluster suite on it (CLUSTER=k3d for the k3d cluster above).
 # UPGRADE_FLAGS=--server-side=false for a release Helm 4 installed.
 CLUSTER ?= kind
-e2e-upgrade: $(BATS)
+e2e-upgrade: $(BATS) sidecar-image
 	rm -rf .previous && mkdir .previous
 	git archive "$$(git tag --list 'v*' --sort=-v:refname --merged HEAD | head -n1)" | tar -x -C .previous
-	$(if $(filter k3d,$(CLUSTER)),tests/e2e/k3d-cluster.sh delete; tests/e2e/k3d-cluster.sh,$(KIND) delete cluster; KIND=$(KIND) tests/e2e/kind-cluster.sh kindnet)
+	$(if $(filter k3d,$(CLUSTER)),tests/e2e/k3d-cluster.sh delete; tests/e2e/k3d-cluster.sh; k3d image import $(SIDECAR_IMAGE) -c twg-k3d,$(KIND) delete cluster; KIND=$(KIND) tests/e2e/kind-cluster.sh kindnet; $(KIND) load docker-image $(SIDECAR_IMAGE))
 	$(if $(filter k3d,$(CLUSTER)),KUBECONFIG=$(K3D_KUBECONFIG) CLUSTER=k3d IPV6=0,IPV6=1) UPGRADE_FROM=$(CURDIR)/.previous \
 	  tests/e2e/cluster-test.sh $(BATS_ARGS); rc=$$?; rm -rf .previous; exit $$rc
 
@@ -80,7 +89,7 @@ e2e-upgrade: $(BATS)
 # time, except for the rules in tests/e2e/mutation-baseline.txt. Hours when
 # run serially (CI runs batches in parallel); LINES= picks some
 # (tests/e2e/mutation-test.sh --list).
-mutation: $(BATS)
+mutation: $(BATS) sidecar-image
 	tests/e2e/mutation-test.sh $(LINES)
 
 e2e: e2e-docker e2e-kind
