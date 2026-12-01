@@ -15,7 +15,10 @@ FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5
 ARG TRANSMISSION_MINOR=4.1
 # apk itself is removed; its database (/lib/apk/db) stays, so vulnerability
 # scanners (Trivy, Grype) can see the installed packages.
-RUN apk add --no-cache \
+# apk upgrade first: apk add leaves the base image's packages (libssl3,
+# musl, ...) at the base's versions, so their security fixes need it.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache \
       "transmission-daemon~${TRANSMISSION_MINOR}" \
       jq \
       curl \
