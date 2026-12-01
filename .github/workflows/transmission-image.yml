@@ -2,9 +2,9 @@ name: Transmission image
 
 # The minimal Transmission image (image/transmission), for
 # images.transmission.flavor=minimal. Every change scans it and runs the
-# cluster leak test with it as the Transmission container; main, the weekly
-# run (Alpine's security fixes) and a manual run publish it to GHCR, signed,
-# with a build provenance attestation.
+# cluster leak test with it as the Transmission container; the weekly run
+# scans a fresh build for Alpine's security fixes. It is published only with
+# a release (helm-release.yml), tagged with the chart's version.
 on:
   pull_request:
   push:
@@ -25,7 +25,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/twg-transmission
   # Pinned: the scanner runs with the image and the workflow's token around.
   TRIVY: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
 
@@ -115,6 +114,11 @@ jobs:
       - name: Build the image
         run: docker build -t twg-transmission:ci image/transmission
 
+      # The sidecar from this commit too: the chart's images are published
+      # only with a release.
+      - name: Build the sidecar image
+        run: docker build -t twg-wireguard:ci image/wireguard
+
       # Fixable HIGH and CRITICAL vulnerabilities fail the run; a weekly
       # rebuild picks up Alpine's fixes.
       - name: Scan the image
@@ -153,7 +157,7 @@ jobs:
           go install "sigs.k8s.io/kind@${{ matrix.kind }}"
           kind="$(go env GOPATH)/bin/kind"
           KIND="$kind" NODE_IMAGE="${{ matrix.node }}" tests/e2e/kind-cluster.sh ${{ matrix.cni }}
-          "$kind" load docker-image twg-transmission:ci
+          "$kind" load docker-image twg-transmission:ci twg-wireguard:ci
 
       - name: Install bats
         run: npm ci --prefix tests/e2e --no-audit --no-fund
@@ -163,6 +167,7 @@ jobs:
         env:
           IPV6: ${{ matrix.ipv6 }}
           TRANSMISSION_IMAGE: twg-transmission:ci
+          SIDECAR_IMAGE: twg-wireguard:ci
           JUNIT_DIR: ${{ runner.temp }}/junit
 
       # A skipped check proved nothing: only the run's expected skips pass.
@@ -170,119 +175,6 @@ jobs:
         run: tests/e2e/junit-check.sh "$RUNNER_TEMP/junit"
         env:
           IPV6: ${{ matrix.ipv6 }}
-
-  publish:
-    needs: [cluster]
-    # main only: a run from another branch must not publish a signed image
-    # (Renovate would propose it for the chart).
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
-        # Pinned: it runs in the job that signs and pushes the image.
-        with:
-          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-        with:
-          driver-opts: image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # One build, pushed under the commit's tag. The version tag (the
-      # Transmission version and the build date) is then read from that pushed
-      # image and added to the same digest, so it always names what was
-      # built. The chart pins the digest, never a tag.
-      - name: Image name
-        id: ref
-        run: |
-          echo "image=${IMAGE,,}" >> "$GITHUB_OUTPUT"
-          echo "sha_tag=${IMAGE,,}:sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push
-        id: push
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: image/transmission
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.ref.outputs.sha_tag }}
-          provenance: false
-
-      - name: Version tag
-        id: tags
-        run: |
-          # From the daemon's own version line only ("transmission-daemon X.Y.Z
-          # (...)", on stderr), so a warning printed by docker can't become the tag.
-          version=$(docker run --rm "${REF}@${DIGEST}" --version 2>&1 | sed -nE 's/^transmission-daemon ([0-9]+\.[0-9]+\.[0-9]+)( .*)?$/\1/p' | head -n1)
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "could not read a version from ${REF}@${DIGEST} (got '${version}')" >&2; exit 1; }
-          # Date and time: a second build on the same day gets a tag of its
-          # own instead of taking over the first one's.
-          tag="${REF}:${version#v}-$(date -u +%Y%m%d%H%M)"
-          # The weekly rebuild exists for Alpine's fixes: with the same
-          # packages as the newest published version, it gets no version tag,
-          # so Renovate proposes nothing. (Changes to the image's own files
-          # come through a push to main, which is always tagged.)
-          if [ "$EVENT" = schedule ]; then
-            token=$(curl -fsS "https://ghcr.io/token?scope=repository:${REF#ghcr.io/}:pull" | jq -r .token)
-            latest=$(curl -fsS -H "Authorization: Bearer ${token}" "https://${REF%%/*}/v2/${REF#ghcr.io/}/tags/list" |
-              jq -r '.tags[]' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}([0-9]{4})?$' | sort -V | tail -n1 || true)
-            pkgs() { docker run --rm --entrypoint cat "$1" /lib/apk/db/installed 2>/dev/null | grep -E '^[PV]:' || true; }
-            if [ -n "$latest" ] && [ -n "$(pkgs "${REF}@${DIGEST}")" ] && [ "$(pkgs "${REF}@${DIGEST}")" = "$(pkgs "${REF}:${latest}")" ]; then
-              echo "Same packages as ${latest}: no new version tag."
-              echo "tags=${SHA_TAG} (packages as in ${latest})" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          docker buildx imagetools create --tag "$tag" "${REF}@${DIGEST}"
-          echo "tags=${tag},${SHA_TAG}" >> "$GITHUB_OUTPUT"
-        env:
-          EVENT: ${{ github.event_name }}
-          REF: ${{ steps.ref.outputs.image }}
-          SHA_TAG: ${{ steps.ref.outputs.sha_tag }}
-          DIGEST: ${{ steps.push.outputs.digest }}
-
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
-
-      - name: Sign the image
-        run: cosign sign --yes "${IMAGE,,}@${DIGEST}"
-        env:
-          DIGEST: ${{ steps.push.outputs.digest }}
-
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository_owner }}/twg-transmission
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
-
-      - name: Summary
-        run: |
-          {
-            echo "Published \`${IMAGE,,}@${DIGEST}\`"
-            echo
-            echo "Tags: ${TAGS}"
-          } >> "$GITHUB_STEP_SUMMARY"
-        env:
-          DIGEST: ${{ steps.push.outputs.digest }}
-          TAGS: ${{ steps.tags.outputs.tags }}
 
   # The one check to require: the tests passed, or nothing they cover changed.
   transmission-image-passed:

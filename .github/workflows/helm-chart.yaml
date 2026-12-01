@@ -109,6 +109,11 @@ jobs:
           TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
 
+      # The chart's own images are published only with a release: test the
+      # sidecar built from this commit, as the release will build it.
+      - name: Build the sidecar image
+        run: docker build -t twg-wireguard:ci image/wireguard
+
       - name: Load WireGuard kernel module
         run: sudo modprobe wireguard
 
@@ -127,6 +132,7 @@ jobs:
         run: tests/e2e/docker-test.sh
         env:
           SIDECAR: ${{ matrix.sidecar }}
+          SIDECAR_IMAGE: twg-wireguard:ci
           REQUIRE_NATPMP: "1"
           JUNIT_DIR: ${{ runner.temp }}/junit
 
@@ -269,6 +275,11 @@ jobs:
           TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
 
+      # The chart's own images are published only with a release: test the
+      # sidecar built from this commit, as the release will build it.
+      - name: Build the sidecar image
+        run: docker build -t twg-wireguard:ci image/wireguard
+
       - name: Load WireGuard kernel module
         run: sudo modprobe wireguard
 
@@ -300,6 +311,7 @@ jobs:
         run: |
           go install "sigs.k8s.io/kind@${{ matrix.kind }}"
           KIND="$(go env GOPATH)/bin/kind" NODE_IMAGE="${{ matrix.node }}" tests/e2e/kind-cluster.sh ${{ matrix.cni }}
+          "$(go env GOPATH)/bin/kind" load docker-image twg-wireguard:ci
 
       # The API server validates the manifests, unknown fields included.
       # (The helm test pod needs its ServiceAccount to exist; the cluster
@@ -338,6 +350,7 @@ jobs:
         env:
           IPV6: ${{ matrix.ipv6 }}
           SIDECAR: ${{ matrix.sidecar }}
+          SIDECAR_IMAGE: twg-wireguard:ci
           UPGRADE_FROM: ${{ matrix.upgrade && format('{0}/previous', runner.temp) || '' }}
           UPGRADE_FLAGS: ${{ matrix.upgrade_flags }}
           JUNIT_DIR: ${{ runner.temp }}/junit

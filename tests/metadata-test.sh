@@ -28,7 +28,8 @@ else
 fi
 
 # Artifact Hub lists the images from Chart.yaml: they must be the defaults.
-for pair in wireguard:wireguardImage transmission:transmissionImage leak-test:testImage; do
+# (Not the chart's own sidecar: its digest is pinned only at release.)
+for pair in transmission:transmissionImage leak-test:testImage; do
   name=${pair%%:*}
   want=$(default_image "${pair#*:}")
   got=$(awk -v n="$name" '$0 ~ "- name: "n"$" { getline; sub(/^ *image: */, ""); print }' Chart.yaml)

@@ -1,8 +1,10 @@
 name: Helm Release
 
-# Publishes a release tag's chart to GHCR, signed (keyless cosign) and with a
-# build provenance attestation, and attaches the package to the tag's GitHub
-# release. helm-main.yml calls it as soon as release-please has tagged a
+# Publishes a release tag's images and chart to GHCR, each signed (keyless
+# cosign) and with a build provenance attestation, and attaches the chart's
+# package to the tag's GitHub release. The chart's own images (image/wireguard,
+# image/transmission) are built from the tag, tagged with its version, and
+# their digests pinned into the packaged chart. helm-main.yml calls it as soon as release-please has tagged a
 # release, after the full suite passed on that commit. The workflow code is
 # always main's; only the chart comes from the tag, so a CI bug frozen into a
 # tag can't keep that version from being published.
@@ -37,7 +39,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     permissions:
       # The package goes onto the tag's GitHub release.
       contents: write
@@ -110,6 +112,91 @@ jobs:
           CHART_VERSION: ${{ steps.chart.outputs.result }}
           OVERWRITE: ${{ inputs.overwrite || false }}
 
+      # Fixable HIGH and CRITICAL vulnerabilities stop the release, as they
+      # stop a merge.
+      - name: Scan the images
+        run: |
+          docker build -t twg-wireguard:release image/wireguard
+          docker build -t twg-transmission:release image/transmission
+          for image in twg-wireguard:release twg-transmission:release; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY}" image \
+              --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$image"
+          done
+        env:
+          # Pinned: the scanner runs with the workflow's token around.
+          TRIVY: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        # Pinned: it runs in the job that signs and pushes the images.
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+
+      - name: Image names
+        id: images
+        run: |
+          echo "wireguard=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/twg-wireguard" >> "$GITHUB_OUTPUT"
+          echo "transmission=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/twg-transmission" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push the sidecar image
+        id: wireguard
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: image/wireguard
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.images.outputs.wireguard }}:${{ steps.chart.outputs.result }}
+          provenance: false
+
+      - name: Build and push the Transmission image
+        id: transmission
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: image/transmission
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.images.outputs.transmission }}:${{ steps.chart.outputs.result }}
+          provenance: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+
+      - name: Sign the images
+        run: |
+          cosign sign --yes "${WG}@${WG_DIGEST}"
+          cosign sign --yes "${TX}@${TX_DIGEST}"
+        env:
+          WG: ${{ steps.images.outputs.wireguard }}
+          WG_DIGEST: ${{ steps.wireguard.outputs.digest }}
+          TX: ${{ steps.images.outputs.transmission }}
+          TX_DIGEST: ${{ steps.transmission.outputs.digest }}
+
+      - name: Attest the sidecar image's provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ steps.images.outputs.wireguard }}
+          subject-digest: ${{ steps.wireguard.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest the Transmission image's provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ steps.images.outputs.transmission }}
+          subject-digest: ${{ steps.transmission.outputs.digest }}
+          push-to-registry: true
+
+      # The packaged chart pulls exactly these builds.
+      - name: Pin the images into the chart
+        run: ci/pin-images.sh "$WG_DIGEST" "$TX_DIGEST"
+        env:
+          WG_DIGEST: ${{ steps.wireguard.outputs.digest }}
+          TX_DIGEST: ${{ steps.transmission.outputs.digest }}
+
       - name: Package test
         run: tests/package-test.sh
 
@@ -128,9 +215,6 @@ jobs:
           [ -n "${digest}" ] || { echo "helm push printed no digest"; exit 1; }
           echo "image=${repo}/transmission-wireguard" >> "$GITHUB_OUTPUT"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
-
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
       # Users verify it as the README's "Verify the chart" shows.
       - name: Sign the chart
@@ -152,6 +236,7 @@ jobs:
           {
             echo
             echo "**Chart:** \`${IMAGE}:${TAG#v}\` (\`${DIGEST}\`), signed; see the README's \"Verify the chart\"."
+            echo "**Images:** \`${WG}:${TAG#v}@${WG_DIGEST}\` and \`${TX}:${TAG#v}@${TX_DIGEST}\`, signed; see docs/images.md."
           } > "$RUNNER_TEMP/digest.md"
           gh release view "${TAG}" --json body -q .body > "$RUNNER_TEMP/notes.md"
           grep -qF "${DIGEST}" "$RUNNER_TEMP/notes.md" || cat "$RUNNER_TEMP/digest.md" >> "$RUNNER_TEMP/notes.md"
@@ -160,4 +245,8 @@ jobs:
           TAG: ${{ inputs.tag }}
           IMAGE: ${{ steps.push.outputs.image }}
           DIGEST: ${{ steps.push.outputs.digest }}
+          WG: ${{ steps.images.outputs.wireguard }}
+          WG_DIGEST: ${{ steps.wireguard.outputs.digest }}
+          TX: ${{ steps.images.outputs.transmission }}
+          TX_DIGEST: ${{ steps.transmission.outputs.digest }}
           GH_TOKEN: ${{ github.token }}

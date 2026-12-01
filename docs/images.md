@@ -1,22 +1,22 @@
 # Images
 
-Default images are pinned by digest. Overriding `images.*.repository` or `tag` drops the default digest; set `images.*.digest` to keep pulls immutable. Verify signatures with cosign 2.6 or later.
+Default images are pinned by digest: the chart's own images (`twg-wireguard`, `twg-transmission`) are built and published with each release, tagged with the chart's version, and the released chart pins the digests it was published with. Overriding `images.*.repository` or `tag` drops the default digest; set `images.*.digest` to keep pulls immutable. Verify signatures with cosign 2.6 or later.
 
 ## The WireGuard sidecar image
 
 `image/wireguard` builds the sidecar's image: Alpine with `wg-quick`, iptables and nftables, iproute2, `resolvconf` and `natpmpc`, and nothing else. It has no init system, no package manager and no busybox network clients. Its `/init` brings `wg0` up and takes it down on stop; the kill switch, installed before that, stays either way.
 
-Every change runs the Docker and cluster leak tests against it and scans it with Trivy (fixable HIGH and CRITICAL fail the build). Merges to main and a weekly rebuild, for Alpine's fixes, publish it to `ghcr.io/czprz/twg-wireguard` for amd64 and arm64. Each published image is signed with cosign and has a build provenance attestation:
+Every change runs the Docker and cluster leak tests against it and scans it with Trivy (fixable HIGH and CRITICAL fail the build), and a weekly run scans a fresh build for Alpine's fixes. Each release publishes it to `ghcr.io/czprz/twg-wireguard:<chart version>` for amd64 and arm64, signed with cosign and with a build provenance attestation; the release notes give its digest:
 
 ```bash
 cosign verify ghcr.io/czprz/twg-wireguard@sha256:<digest> \
-  --certificate-identity-regexp '^https://github\.com/czprz/transmission-wireguard/\.github/workflows/sidecar-image\.yml@refs/heads/main$' \
+  --certificate-identity-regexp '^https://github\.com/czprz/transmission-wireguard/\.github/workflows/helm-release\.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ### Keeping the linuxserver sidecar
 
-It is the chart's default sidecar image, pinned by digest, and Renovate proposes each rebuild. To keep the linuxserver image instead (it works with the kill switch, but has no `natpmpc` and brings s6, a package manager and busybox's network clients into the privileged container):
+It is the chart's default sidecar image, pinned by digest in each release. To keep the linuxserver image instead (it works with the kill switch, but has no `natpmpc` and brings s6, a package manager and busybox's network clients into the privileged container):
 
 ```yaml
 images:
@@ -38,4 +38,4 @@ images:
 
 The chart's init container still runs as root, with only `CHOWN`. It writes `settings.json` and gives `PUID`/`PGID` the `/config` and `/data` mount points, plus the download, incomplete and watch directories `settings.json` names under them. It never changes ownership recursively, but it does change those directories' owner, including on a `hostPath` volume, so point `hostPath` at a tree meant for `PUID`/`PGID`. Volumes from `extraVolumeMounts` (an NFS share, say) are left alone: they must already be writable by `PUID`/`PGID`, since Transmission can't fix their ownership as a non-root user. Without persistence, `/data` is an `emptyDir`, because the root filesystem is read-only. Moving an existing install from the linuxserver image works if your files already belong to `PUID`/`PGID` (the linuxserver image keeps them that way). The minimal image follows Alpine's Transmission package, so its version can trail the linuxserver image's, which sets `appVersion`.
 
-Every change scans it with Trivy and runs the cluster leak test with it as the Transmission container. Merges to main and a weekly rebuild publish it to `ghcr.io/czprz/twg-transmission` for amd64 and arm64, signed with cosign and with a build provenance attestation (verify it like the sidecar image, with `transmission-image.yml` in the identity regex). The chart pins its default by digest; `images.transmission.digest` or `tag` override it.
+Every change scans it with Trivy and runs the cluster leak test with it as the Transmission container. Each release publishes it to `ghcr.io/czprz/twg-transmission:<chart version>` for amd64 and arm64, signed with cosign and with a build provenance attestation (verify it like the sidecar image). The released chart pins its default by digest; `images.transmission.digest` or `tag` override it.
