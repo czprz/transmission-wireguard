@@ -129,7 +129,7 @@ jobs:
   # once with the sidecar unprivileged (NET_ADMIN + NET_RAW and the
   # src_valid_mark sysctl, as the README documents).
   e2e-docker:
-    name: e2e-docker (${{ matrix.runner }}, ${{ matrix.sidecar }})
+    name: e2e-docker (${{ matrix.runner }}, ${{ matrix.sidecar }}, ${{ matrix.part }})
     permissions:
       contents: read
       packages: read
@@ -138,14 +138,21 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      # Each leg in two halves on runners of their own, each with its own
+      # setup: about half the wall time. "files" are the suite's files in
+      # that half; together they are all of tests/e2e/docker.
       matrix:
-        include:
-          - runner: ubuntu-latest
-            sidecar: privileged
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        sidecar: [privileged, unprivileged]
+        part: ["1/2", "2/2"]
+        exclude:
           - runner: ubuntu-24.04-arm
-            sidecar: privileged
-          - runner: ubuntu-latest
             sidecar: unprivileged
+        include:
+          - part: "1/2"
+            files: "0[1-9]-*.bats"
+          - part: "2/2"
+            files: "[1-9][0-9]-*.bats"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
@@ -182,8 +189,10 @@ jobs:
       - name: Install bats
         run: npm ci --prefix tests/e2e --no-audit --no-fund
 
-      - name: Kill switch leak test (Docker, ${{ matrix.sidecar }} sidecar)
-        run: tests/e2e/docker-test.sh
+      - name: Kill switch leak test (Docker, ${{ matrix.sidecar }} sidecar, part ${{ matrix.part }})
+        run: |
+          # shellcheck disable=SC2086 # the glob expands to the half's files
+          tests/e2e/docker-test.sh tests/e2e/docker/${{ matrix.files }}
         env:
           SIDECAR: ${{ matrix.sidecar }}
           SIDECAR_IMAGE: twg-wireguard:ci
@@ -205,7 +214,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: junit-docker-${{ matrix.runner }}-${{ matrix.sidecar }}
+          name: junit-docker-${{ matrix.runner }}-${{ matrix.sidecar }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/junit
           if-no-files-found: ignore
 
