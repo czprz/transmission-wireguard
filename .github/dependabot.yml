@@ -8,6 +8,11 @@ updates:
       day: "monday"
       time: "06:00"
     open-pull-requests-limit: 5
+    # One pull request (and one CI run) for the week's action updates.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
   # Docker image updates are handled by Renovate (renovate.json).
   # Renovate uses regexManagers to track image tags in templates/_helpers.tpl

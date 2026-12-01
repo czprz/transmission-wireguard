@@ -27,6 +27,37 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pull requests that change only what no leak test reads (docs, the
+  # changelog, the license) skip the image builds and leak tests; every
+  # other change, and every other event, runs them all. ci-passed reports
+  # either way.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      e2e: ${{ steps.diff.outputs.e2e }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+        with:
+          fetch-depth: 0
+
+      - name: Relevant changes
+        id: diff
+        run: |
+          if [ "$EVENT" != pull_request ]; then echo "e2e=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          e2e=false
+          while read -r f; do
+            case $f in
+              docs/*|*.md|LICENSE|icon.svg|.release-please-manifest.json|release-please-config.json|renovate.json|.github/dependabot.yml|.devcontainer/*) ;;
+              *) e2e=true ;;
+            esac
+          done < <(git diff --name-only "$BASE_SHA" HEAD)
+          echo "e2e=${e2e}" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -81,6 +112,8 @@ jobs:
   # (helm-release.yml): what ships is what was tested.
   images:
     name: images (${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -134,7 +167,8 @@ jobs:
       contents: read
       packages: read
     runs-on: ${{ matrix.runner }}
-    needs: [verify, images]
+    needs: [changes, verify, images]
+    if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -221,7 +255,8 @@ jobs:
       contents: read
       packages: read
     runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
-    needs: [verify, images]
+    needs: [changes, verify, images]
+    if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -503,11 +538,19 @@ jobs:
   # because GitHub counts a skipped job (e2e after a failed verify) as passed.
   ci-passed:
     if: always()
-    needs: [verify, images, release-check, e2e-docker, e2e-kind]
+    needs: [changes, verify, images, release-check, e2e-docker, e2e-kind]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # Skipped counts only for the image builds and leak tests, and only
+      # when changes found nothing for them to test.
       - name: Every test job passed
-        run: jq -e 'to_entries | all(.value.result == "success")' <<<"$NEEDS" >/dev/null || { echo "$NEEDS"; exit 1; }
+        run: |
+          jq -e '
+            (.changes.outputs.e2e == "true") as $e2e
+            | to_entries
+            | all(.value.result == "success" or
+                  (($e2e | not) and (.key == "images" or .key == "e2e-docker" or .key == "e2e-kind") and .value.result == "skipped"))
+          ' <<<"$NEEDS" >/dev/null || { echo "$NEEDS"; exit 1; }
         env:
           NEEDS: ${{ toJSON(needs) }}
