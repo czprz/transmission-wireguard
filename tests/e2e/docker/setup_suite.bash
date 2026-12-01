@@ -8,7 +8,8 @@
 #
 # Needs Docker with kernel WireGuard support. No bind mounts are used (they
 # are unreliable with docker-outside-of-docker); files go in with docker cp,
-# and every probe is a fresh container joined to the pod's network namespace.
+# and probes run in long-lived containers joined to the pod's (or a
+# canary's, a server's) network namespace (probe in helpers.bash).
 #
 # The network is dual-stack, so every leak check also runs over IPv6.
 # The baseline (positive controls for every path and sensor) runs here,
@@ -44,6 +45,7 @@ vpn_server() {
 }
 
 cleanup() {
+  docker rm -f "${PROBES[@]}" >/dev/null 2>&1 || true
   docker rm -f -v "${CONTAINERS[@]}" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   docker volume rm "$P-torrent" "$P-forward" >/dev/null 2>&1 || true
