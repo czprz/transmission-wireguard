@@ -91,7 +91,7 @@ WG_CONF=$STAGE/wg/config/wg_confs/wg0.conf
 
 CONTAINERS=("$P-tx" "$P-l4" "$P-l6" "$P-wg" "$P-pod" "$P-server" "$P-server2" "$P-failover" "$P-natpmp" "$P-canary" "$P-dns" "$P-tracker" "$P-pre")
 # probe's containers (they hold the namespaces they joined, so they go first).
-PROBES=("$P-probe-app" "$P-probe-root" "$P-probe-raw" "$P-probe-server" "$P-probe-cluster"
+PROBES=("$P-probe-app" "$P-probe-root" "$P-probe-raw" "$P-probe-server"
   "$P-probe-sensor-canary" "$P-probe-sensor-dns" "$P-probe-sensor-tracker" "$P-probe-sensor-server" "$P-probe-sensor-pod")
 
 # Port forwarding is tested where the sidecar image has natpmpc (the
@@ -138,11 +138,12 @@ running() { [[ $(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null) == tru
 # Probes run in long-lived containers, one per network namespace and set of
 # privileges, started on first use: a docker exec costs a tenth of a fresh
 # docker run (~50 ms against ~400 ms), and a run makes hundreds of probes.
-# The namespaces they join (the pod's sandbox, the canaries, the servers)
+# The namespaces they join (the pod's sandbox, the canaries, the server)
 # are never recreated; the sidecar and Transmission restart, but no probe
 # runs in theirs.
-#   probe <name> <image> <docker run options>... -- <command>...
-probe() {
+#   probe_in <name> <image> <docker run options>... -- <command>...
+# (Not "probe": 19-failover and 20-port-forwarding name the liveness probe so.)
+probe_in() {
   local c=$P-probe-$1 image=$2 opts=()
   shift 2
   while [[ $1 != -- ]]; do opts+=("$1"); shift; done
@@ -155,16 +156,18 @@ probe() {
 }
 # An unprivileged process in the pod, like Transmission: no capabilities, so
 # it cannot set socket marks or touch the firewall.
-as_app() { probe app "$WG_IMAGE" --network "container:$P-pod" --cap-drop ALL --user 1000:1000 -- "$@"; }
+as_app() { probe_in app "$WG_IMAGE" --network "container:$P-pod" --cap-drop ALL --user 1000:1000 -- "$@"; }
 # Root with NET_ADMIN in the pod and the sidecar's files, like a probe.
-as_root() { probe root "$SIDECAR_IMAGE" --network "container:$P-pod" --privileged --volumes-from "$P-wg" "${firewall_env[@]}" -- "$@"; }
-on_server() { probe server "$WG_IMAGE" --network "container:$P-server" -- "$@"; }
-from_cluster() { probe cluster "$WG_IMAGE" --network "$NET" --ip "$CLIENT_IP" --ip6 "$CLIENT_IP6" -- "$@"; }
+as_root() { probe_in root "$SIDECAR_IMAGE" --network "container:$P-pod" --privileged --volumes-from "$P-wg" "${firewall_env[@]}" -- "$@"; }
+on_server() { probe_in server "$WG_IMAGE" --network "container:$P-server" -- "$@"; }
+# A fresh container each time: 18-web-ui-replies starts a client of its own
+# at the same address.
+from_cluster() { docker run --rm --network "$NET" --ip "$CLIENT_IP" --ip6 "$CLIENT_IP6" --entrypoint "" "$WG_IMAGE" "$@"; }
 wg_tool() { docker run --rm -i --entrypoint wg "$WG_IMAGE" "$@"; }
 # transmission-remote against the daemon's RPC.
 tx_remote() { docker run --rm --network "container:$P-pod" --cap-drop ALL --entrypoint transmission-remote "$TX_IMAGE" "127.0.0.1:$WEB_PORT" "$@"; }
 # Like as_app, but with a raw socket for ICMP: iptables still filters it.
-as_raw() { probe raw "$WG_IMAGE" --network "container:$P-pod" --cap-drop ALL --cap-add NET_RAW -- "$@"; }
+as_raw() { probe_in raw "$WG_IMAGE" --network "container:$P-pod" --cap-drop ALL --cap-add NET_RAW -- "$@"; }
 # The chart's liveness probe of the Transmission container.
 tx_live() { docker exec "$P-tx" /bin/sh /twg/scripts/transmission-live.sh; }
 # True only if probe $@ says no (exit 1): one that could not run (docker's
@@ -344,7 +347,7 @@ sensor_counts() {
     out=""
     # The docker client can lose a container's output; END proves it did not.
     for _ in 1 2 3; do
-      out=$(probe "sensor-${c#"$P"-}" "$WG_IMAGE" --network "container:$c" --cap-add NET_ADMIN -- \
+      out=$(probe_in "sensor-${c#"$P"-}" "$WG_IMAGE" --network "container:$c" --cap-add NET_ADMIN -- \
         sh -c 'iptables-save -c && echo V6 && ip6tables-save -c && echo END' 2>/dev/null || true)
       [[ $out == *END* ]] && break
     done
