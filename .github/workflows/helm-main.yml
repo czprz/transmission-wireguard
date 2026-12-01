@@ -59,15 +59,18 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # The new release's chart, signed, pushed to GHCR and attached to it.
+  # The new release's images (as verify tested them) and chart, signed,
+  # pushed to GHCR, the chart attached to the release.
   publish:
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
     uses: ./.github/workflows/helm-release.yml
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}
+      run-id: ${{ github.run_id }}
     permissions:
       contents: write
       packages: write
       id-token: write
       attestations: write
+      actions: read

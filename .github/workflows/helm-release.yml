@@ -18,12 +18,20 @@ name: Helm Release
       tag:
         type: string
         required: true
+      # Helm Main's run, whose helm-chart.yaml jobs built and tested the images.
+      run-id:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       tag:
         description: "Release tag to publish, e.g. v1.1.0"
         type: string
         required: true
+      run-id:
+        description: "Run whose tested images to publish (default: the tag's Helm Main run)"
+        type: string
+        default: ""
       overwrite:
         description: "Publish again although this version is already in the registry"
         type: boolean
@@ -39,7 +47,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     permissions:
       # The package goes onto the tag's GitHub release.
       contents: write
@@ -48,6 +56,8 @@ jobs:
       # workflow's GitHub identity).
       id-token: write
       attestations: write
+      # The tested images are another job's artifact (or another run's).
+      actions: read
     steps:
       - name: Only from main
         if: github.ref != 'refs/heads/main'
@@ -112,56 +122,57 @@ jobs:
           CHART_VERSION: ${{ steps.chart.outputs.result }}
           OVERWRITE: ${{ inputs.overwrite || false }}
 
-      # Fixable HIGH and CRITICAL vulnerabilities stop the release, as they
-      # stop a merge.
-      - name: Scan the images
+      # The images helm-chart.yaml built, scanned and tested for this commit,
+      # from Helm Main's run: a release pushes them, it never builds its own.
+      # A manual run takes them from the tag's Helm Main run, unless one is
+      # named.
+      - name: The run that tested the images
+        id: run
         run: |
-          docker build -t twg-wireguard:release image/wireguard
-          docker build -t twg-transmission:release image/transmission
-          for image in twg-wireguard:release twg-transmission:release; do
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY}" image \
-              --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$image"
-          done
+          id=${RUN_ID}
+          if [ -z "$id" ]; then
+            sha=$(git rev-parse "refs/tags/${TAG}^{commit}")
+            id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow helm-main.yml --commit "$sha" --status success \
+              --json databaseId -q '.[0].databaseId')
+            [ -n "$id" ] || { echo "no successful Helm Main run for ${TAG} (${sha}): name one in run-id" >&2; exit 1; }
+          fi
+          echo "id=${id}" >> "$GITHUB_OUTPUT"
         env:
-          # Pinned: the scanner runs with the workflow's token around.
-          TRIVY: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+          RUN_ID: ${{ inputs.run-id }}
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
-        # Pinned: it runs in the job that signs and pushes the images.
+      - name: Download the tested images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          pattern: images-*
+          path: ${{ runner.temp }}/images
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-        with:
-          driver-opts: image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
-
-      - name: Image names
+      # Each architecture's image as it was tested, under a tag of its own,
+      # then one multi-arch tag (the chart's version) over both.
+      - name: Push the images
         id: images
         run: |
-          echo "wireguard=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/twg-wireguard" >> "$GITHUB_OUTPUT"
-          echo "transmission=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/twg-transmission" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push the sidecar image
-        id: wireguard
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: image/wireguard
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.images.outputs.wireguard }}:${{ steps.chart.outputs.result }}
-          provenance: false
-
-      - name: Build and push the Transmission image
-        id: transmission
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: image/transmission
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.images.outputs.transmission }}:${{ steps.chart.outputs.result }}
-          provenance: false
+          owner=${GITHUB_REPOSITORY_OWNER,,}
+          for name in twg-wireguard twg-transmission; do
+            for arch in amd64 arm64; do
+              docker load -i "$RUNNER_TEMP/images/images-${arch}/images.tar" >/dev/null
+              got=$(docker image inspect -f '{{.Architecture}}' "${name}:ci")
+              [ "$got" = "$arch" ] || { echo "images-${arch} holds a ${got} ${name}" >&2; exit 1; }
+              docker tag "${name}:ci" "ghcr.io/${owner}/${name}:${VERSION}-${arch}"
+              docker push -q "ghcr.io/${owner}/${name}:${VERSION}-${arch}"
+            done
+            docker buildx imagetools create -t "ghcr.io/${owner}/${name}:${VERSION}" \
+              "ghcr.io/${owner}/${name}:${VERSION}-amd64" "ghcr.io/${owner}/${name}:${VERSION}-arm64"
+            digest=$(docker buildx imagetools inspect "ghcr.io/${owner}/${name}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest for ${name}" >&2; exit 1; }
+            echo "${name#twg-}=ghcr.io/${owner}/${name}" >> "$GITHUB_OUTPUT"
+            echo "${name#twg-}_digest=${digest}" >> "$GITHUB_OUTPUT"
+          done
+        env:
+          VERSION: ${{ steps.chart.outputs.result }}
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
@@ -172,30 +183,30 @@ jobs:
           cosign sign --yes "${TX}@${TX_DIGEST}"
         env:
           WG: ${{ steps.images.outputs.wireguard }}
-          WG_DIGEST: ${{ steps.wireguard.outputs.digest }}
+          WG_DIGEST: ${{ steps.images.outputs.wireguard_digest }}
           TX: ${{ steps.images.outputs.transmission }}
-          TX_DIGEST: ${{ steps.transmission.outputs.digest }}
+          TX_DIGEST: ${{ steps.images.outputs.transmission_digest }}
 
       - name: Attest the sidecar image's provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-name: ${{ steps.images.outputs.wireguard }}
-          subject-digest: ${{ steps.wireguard.outputs.digest }}
+          subject-digest: ${{ steps.images.outputs.wireguard_digest }}
           push-to-registry: true
 
       - name: Attest the Transmission image's provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-name: ${{ steps.images.outputs.transmission }}
-          subject-digest: ${{ steps.transmission.outputs.digest }}
+          subject-digest: ${{ steps.images.outputs.transmission_digest }}
           push-to-registry: true
 
       # The packaged chart pulls exactly these builds.
       - name: Pin the images into the chart
         run: ci/pin-images.sh "$WG_DIGEST" "$TX_DIGEST"
         env:
-          WG_DIGEST: ${{ steps.wireguard.outputs.digest }}
-          TX_DIGEST: ${{ steps.transmission.outputs.digest }}
+          WG_DIGEST: ${{ steps.images.outputs.wireguard_digest }}
+          TX_DIGEST: ${{ steps.images.outputs.transmission_digest }}
 
       - name: Package test
         run: tests/package-test.sh
@@ -246,7 +257,7 @@ jobs:
           IMAGE: ${{ steps.push.outputs.image }}
           DIGEST: ${{ steps.push.outputs.digest }}
           WG: ${{ steps.images.outputs.wireguard }}
-          WG_DIGEST: ${{ steps.wireguard.outputs.digest }}
+          WG_DIGEST: ${{ steps.images.outputs.wireguard_digest }}
           TX: ${{ steps.images.outputs.transmission }}
-          TX_DIGEST: ${{ steps.transmission.outputs.digest }}
+          TX_DIGEST: ${{ steps.images.outputs.transmission_digest }}
           GH_TOKEN: ${{ github.token }}
