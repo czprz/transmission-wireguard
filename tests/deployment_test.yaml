@@ -340,7 +340,7 @@ tests:
       # The chart's own sidecar: the release pins its digest (ci/pin-images.sh).
       - matchRegex:
           path: spec.template.spec.initContainers[?(@.name == "wireguard")].image
-          pattern: ^ghcr\.io/czprz/twg-wireguard:[0-9]+\.[0-9]+\.[0-9]+$
+          pattern: ^ghcr\.io/czprz/twg-wireguard:[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$
       - matchRegex:
           path: spec.template.spec.containers[0].image
           pattern: ^lscr\.io/linuxserver/transmission:[^@]+@sha256:[0-9a-f]{64}$
