@@ -113,15 +113,6 @@
     },
     {
       "customType": "regex",
-      "description": "The Go that builds kind in CI",
-      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
-      "matchStrings": ["go-version: \"(?<currentValue>\\d+\\.\\d+)\""],
-      "depNameTemplate": "go",
-      "datasourceTemplate": "golang-version",
-      "versioningTemplate": "loose"
-    },
-    {
-      "customType": "regex",
       "description": "The QEMU (binfmt) image in the image workflows' signing jobs",
       "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
       "matchStrings": ["(?<depName>docker\\.io/tonistiigi/binfmt):(?<currentValue>qemu-v[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],

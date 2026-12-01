@@ -423,20 +423,30 @@ jobs:
           sudo install -m 0755 kubectl /usr/local/bin/kubectl
           rm kubectl
 
-      # go install verifies kind against the Go checksum database, and
-      # fetches it from the Go module proxy rather than GitHub.
-      # A pinned Go for go install kind, on every runner (amd64 and arm64).
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
-        with:
-          go-version: "1.27"
-          cache: false
+      # kind's release binary, checked against its pinned SHA-256 like kubectl
+      # (building it with go install took ~20 s per leg). A new kind version
+      # needs its checksums here.
+      - name: Install kind
+        run: |
+          case "${KIND_VERSION}-${ARCH}" in
+            v0.33.0-amd64) sum=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d ;;
+            v0.33.0-arm64) sum=20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2 ;;
+            v0.27.0-amd64) sum=a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b ;;
+            v0.27.0-arm64) sum=5e4507a41c69679562610b1be82ba4f80693a7826f4e9c6e39236169a3e4f9d0 ;;
+            *) echo "no pinned checksum for kind ${KIND_VERSION} on ${ARCH}" >&2; exit 1 ;;
+          esac
+          curl -sSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-${ARCH}"
+          echo "${sum}  kind" | sha256sum -c -
+          sudo install -m 0755 kind /usr/local/bin/kind
+          rm kind
+        env:
+          KIND_VERSION: ${{ matrix.kind }}
+          ARCH: ${{ matrix.arch || 'amd64' }}
 
       - name: Create kind cluster (${{ matrix.cni }}, k8s ${{ matrix.k8s }})
         run: |
-          go install "sigs.k8s.io/kind@${{ matrix.kind }}"
-          KIND="$(go env GOPATH)/bin/kind" NODE_IMAGE="${{ matrix.node }}" tests/e2e/kind-cluster.sh ${{ matrix.cni }}
-          "$(go env GOPATH)/bin/kind" load docker-image twg-wireguard:ci twg-transmission:ci
+          NODE_IMAGE="${{ matrix.node }}" tests/e2e/kind-cluster.sh ${{ matrix.cni }}
+          kind load docker-image twg-wireguard:ci twg-transmission:ci
 
       # The API server validates the manifests, unknown fields included.
       # (The helm test pod needs its ServiceAccount to exist; the cluster
