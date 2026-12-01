@@ -31,9 +31,10 @@ PublicKey = $SERVER_PUB
 AllowedIPs = 0.0.0.0/0
 Endpoint = $SERVER_IP:51820
 EOF
+  chart_args
   helm install twg-bad "$ROOT" -n "$NS" --set wireguard.existingSecret=wg-hook \
     --set "wireguard.endpoints[0].ip=$SERVER_IP" --set persistence.enabled=false \
-    --set networkPolicy.enabled=false --set transmission.rpcAuth.allowAnonymous=true >/dev/null
+    --set networkPolicy.enabled=false --set transmission.rpcAuth.allowAnonymous=true "${IMAGE_ARGS[@]}" >/dev/null
   wait_until 90 bad_refused || fail "the sidecar did not refuse a Secret with a PostUp hook: $(bad_log | tail -n 3)"
   local first
   first=$(tx_ran)

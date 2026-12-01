@@ -152,17 +152,21 @@ chart_args() {
       ;;
     *) echo "SIDECAR must be default, privileged or unprivileged" >&2; return 1 ;;
   esac
+  # The images under test, in IMAGE_ARGS as well: every release a test
+  # installs runs them (70-refusals.bats installs one of its own).
+  IMAGE_ARGS=()
   # A Transmission image built here (image/transmission), loaded into the
   # cluster, as images.transmission.flavor=minimal.
   if [[ -n ${TRANSMISSION_IMAGE:-} ]]; then
-    CHART_ARGS+=(--set images.transmission.flavor=minimal --set "images.transmission.repository=${TRANSMISSION_IMAGE%:*}"
+    IMAGE_ARGS+=(--set images.transmission.flavor=minimal --set "images.transmission.repository=${TRANSMISSION_IMAGE%:*}"
       --set "images.transmission.tag=${TRANSMISSION_IMAGE##*:}" --set images.transmission.pullPolicy=Never)
   fi
   # A sidecar image built here (image/wireguard), loaded into the cluster.
   if [[ -n ${SIDECAR_IMAGE:-} ]]; then
-    CHART_ARGS+=(--set "images.wireguard.repository=${SIDECAR_IMAGE%:*}" --set "images.wireguard.tag=${SIDECAR_IMAGE##*:}"
+    IMAGE_ARGS+=(--set "images.wireguard.repository=${SIDECAR_IMAGE%:*}" --set "images.wireguard.tag=${SIDECAR_IMAGE##*:}"
       --set images.wireguard.pullPolicy=Never)
   fi
+  CHART_ARGS+=("${IMAGE_ARGS[@]}")
   if [[ -z $UPGRADE_FROM ]]; then
     # /config on an emptyDir and the downloads on a PVC of their own.
     CHART_ARGS+=(--set persistence.enabled=false --set persistence.downloads.enabled=true)
