@@ -510,6 +510,15 @@ jobs:
           path: ${{ runner.temp }}/junit
           if-no-files-found: ignore
 
+  # Each firewall rule turned off must fail the Docker leak test. Only on
+  # pull requests (weekly on its own), and only after the leak test passed:
+  # its jobs then never take runners the leak tests are waiting for, and it
+  # never runs against a suite that already fails.
+  mutation:
+    needs: [changes, e2e-docker]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.e2e == 'true'
+    uses: ./.github/workflows/kill-switch-mutation.yml
+
   # What helm-main.yml's release job needs, checked before a merge rather
   # than after it: the config (release-please reads it from main, so the
   # dry run alone can't test a PR's), the manifest's version against
@@ -557,19 +566,23 @@ jobs:
   # because GitHub counts a skipped job (e2e after a failed verify) as passed.
   ci-passed:
     if: always()
-    needs: [changes, verify, images, release-check, e2e-docker, e2e-kind]
+    needs: [changes, verify, images, release-check, e2e-docker, e2e-kind, mutation]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Skipped counts only for the image builds and leak tests, and only
-      # when changes found nothing for them to test.
+      # Skipped counts only for the image builds, leak tests and mutation
+      # test when changes found nothing for them to test, and for the
+      # mutation test outside pull requests.
       - name: Every test job passed
         run: |
-          jq -e '
+          jq -e --arg event "$EVENT" '
             (.changes.outputs.e2e == "true") as $e2e
             | to_entries
             | all(.value.result == "success" or
-                  (($e2e | not) and (.key == "images" or .key == "e2e-docker" or .key == "e2e-kind") and .value.result == "skipped"))
+                  (.value.result == "skipped" and
+                   ((($e2e | not) and (.key | IN("images", "e2e-docker", "e2e-kind", "mutation"))) or
+                    (.key == "mutation" and $event != "pull_request"))))
           ' <<<"$NEEDS" >/dev/null || { echo "$NEEDS"; exit 1; }
         env:
           NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}

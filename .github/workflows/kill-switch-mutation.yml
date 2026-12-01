@@ -3,23 +3,20 @@ name: Kill switch mutation test
 # Proves the leak tests guard every firewall rule: each mutant turns one rule
 # off and runs the Docker leak test, which must then fail. Rules listed in
 # tests/e2e/mutation-baseline.txt may survive. Weekly and by hand it runs
-# every mutant. On a pull request it runs every mutant when the leak test or
-# the sidecar image changed, the mutants on changed lines of
-# files/firewall.sh when only that did, and none otherwise; mutation-passed
-# reports on every pull request, so it can be a required check.
+# every mutant. On a pull request (called from helm-chart.yaml once the
+# Docker leak test passed, so its jobs never wait for runners the leak tests
+# need) it runs every mutant when the leak test or the sidecar image
+# changed, the mutants on changed lines of files/firewall.sh when only that
+# did, and none otherwise.
 
 on:
   schedule:
     - cron: "0 4 * * 0"
   workflow_dispatch:
-  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: mutation-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   mutants:
