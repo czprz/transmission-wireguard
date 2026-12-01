@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.1.0-alpha.1](https://github.com/czprz/transmission-wireguard/compare/v1.0.0...v1.1.0-alpha.1) (2026-12-01)
+
+
+### Features
+
+* a Gateway API HTTPRoute for the web UI ([8171873](https://github.com/czprz/transmission-wireguard/commit/817187336d30c4bde8490103646751379c0d3d52))
+* a minimal non-root Transmission image (images.transmission.flavor) ([5c12420](https://github.com/czprz/transmission-wireguard/commit/5c12420a75723523e8d8ba9713514da46b427f46))
+* make the chart's own WireGuard image the default sidecar ([c25ae6f](https://github.com/czprz/transmission-wireguard/commit/c25ae6f508f36362cf0b5bcaeeb0e86d43b4857c))
+* **release:** release the images the leak tests ran against ([#58](https://github.com/czprz/transmission-wireguard/issues/58)) ([4b66bd8](https://github.com/czprz/transmission-wireguard/commit/4b66bd8fef17a8223bf7157636a67907b6cd891b))
+* the sidecar's liveness probe says why it fails, where kubectl shows it ([#29](https://github.com/czprz/transmission-wireguard/issues/29)) ([f67adfd](https://github.com/czprz/transmission-wireguard/commit/f67adfd7bd889524cc4c6dc209ce06a2176f24d1))
+* wireguard.unprivileged runs the sidecar without privileged ([d961798](https://github.com/czprz/transmission-wireguard/commit/d9617985f176b034bb3ab3dfbb8081ec17f20991))
+
+
+### Bug Fixes
+
+* **ci:** publish releases reliably, with a GitHub App and main's workflow code ([857bad0](https://github.com/czprz/transmission-wireguard/commit/857bad0af15a73b632eefc212dc9ed78e3ad3f4d))
+* **ci:** upgrade tests start from the release before HEAD, installed as 1.0 needs ([#28](https://github.com/czprz/transmission-wireguard/issues/28)) ([d84f85d](https://github.com/czprz/transmission-wireguard/commit/d84f85d478cc1eee528f22b330c0122f9e469126))
+* close the second review's gaps in the sidecar default and minimal flavor ([3d88d76](https://github.com/czprz/transmission-wireguard/commit/3d88d76a225d35d7342717e8a37994c47e3a912f))
+* don't warn about router advertisement sysctls the pod already set ([7a10460](https://github.com/czprz/transmission-wireguard/commit/7a1046079a6e8e0ee47e62d685d94f44d9b02f34))
+* **e2e:** name the probe helper probe_in, and keep from_cluster fresh ([#64](https://github.com/czprz/transmission-wireguard/issues/64)) ([e1bdba2](https://github.com/czprz/transmission-wireguard/commit/e1bdba201c0ae604517073c9c74d402b868a3f3c))
+* **image:** upgrade the base image's packages, so OpenSSL fixes reach the images ([#56](https://github.com/czprz/transmission-wireguard/issues/56)) ([0ccaba7](https://github.com/czprz/transmission-wireguard/commit/0ccaba7aeec5bede5ca77a97656446978546f802))
+* OpenBSD netcat in the minimal Transmission image ([3eda12f](https://github.com/czprz/transmission-wireguard/commit/3eda12f0dbdca9c9ad692b083bb2caed1c9c76a8))
+
 ## [1.0.0](https://github.com/czprz/transmission-wireguard/compare/v0.9.5...v1.0.0) (2026-11-11)
 
 * feat!: enforce VPN-only egress with a chart-managed kill switch (#17) ([aa6d3eb](https://github.com/czprz/transmission-wireguard/commit/aa6d3eb112f830fb48ba38f49254bd85be3d5136)), closes [#17](https://github.com/czprz/transmission-wireguard/issues/17)

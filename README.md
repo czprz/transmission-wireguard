@@ -83,7 +83,7 @@ The threats each part covers, and the tests that prove it, are in [ARCHITECTURE.
 5. **Install** a released version (see [Releases](https://github.com/czprz/transmission-wireguard/releases)):
 
    ```bash
-   VERSION=1.0.0 # x-release-please-version
+   VERSION=1.1.0-alpha.1 # x-release-please-version
    helm install transmission oci://ghcr.io/czprz/transmission-wireguard --version "$VERSION" \
      -n transmission -f my-values.yaml
    ```
@@ -293,7 +293,7 @@ Default images are pinned by digest; overriding `repository` or `tag` drops the 
 Releases from 1.0.0 on are signed with Sigstore (keyless, with the identity of the release workflow on main) and carry a build provenance attestation; the package is also attached to its [GitHub release](https://github.com/czprz/transmission-wireguard/releases), whose notes give its digest. With cosign 2.6 or later (older versions can't read the signature's format and report "no signatures found"):
 
 ```bash
-VERSION=1.0.0 # x-release-please-version
+VERSION=1.1.0-alpha.1 # x-release-please-version
 cosign verify ghcr.io/czprz/transmission-wireguard:$VERSION \
   --certificate-identity-regexp '^https://github\.com/czprz/transmission-wireguard/\.github/workflows/helm-release\.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
