@@ -16,9 +16,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The full PR pipeline, leak tests included, on every commit to main,
-  # release commits too: nothing is released unless it passed here.
+  # Every commit to main passed the full suite as its pull request. It runs
+  # again here only when a release is due (main's version in
+  # .release-please-manifest.json has no tag yet, so release-please is about
+  # to tag it), because the release publishes the images this run builds and
+  # tests. Checked by tag, not by the commit's diff: a run that took over a
+  # waiting one (concurrency, above) still releases.
+  release-due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      result: ${{ steps.check.outputs.result }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+
+      - name: Is main's version untagged?
+        id: check
+        run: |
+          version=$(jq -r '.["."]' .release-please-manifest.json)
+          if git ls-remote --exit-code --tags origin "refs/tags/v${version}" >/dev/null; then
+            echo "v${version} is tagged: nothing to release."
+            echo "result=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "v${version} is not tagged yet: release-please will release it."
+            echo "result=true" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
+    needs: release-due
+    if: needs.release-due.outputs.result == 'true'
     uses: ./.github/workflows/helm-chart.yaml
     # Everything helm-chart.yaml's jobs ask for, and nothing more.
     permissions:
@@ -35,7 +62,9 @@ jobs:
   # tokens are short-lived and never expire like a PAT.
   release-please:
     runs-on: ubuntu-latest
-    needs: verify
+    needs: [release-due, verify]
+    # A due release goes ahead only if the suite passed on it.
+    if: always() && needs.release-due.result == 'success' && (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.release-due.outputs.result == 'false'))
     timeout-minutes: 10
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
@@ -62,8 +91,8 @@ jobs:
   # The new release's images (as verify tested them) and chart, signed,
   # pushed to GHCR, the chart attached to the release.
   publish:
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    needs: [verify, release-please]
+    if: always() && needs.verify.result == 'success' && needs.release-please.outputs.release_created == 'true'
     uses: ./.github/workflows/helm-release.yml
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}
