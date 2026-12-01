@@ -1,4 +1,6 @@
-# [1.0.0](https://github.com/czprz/transmission-wireguard/compare/v0.9.5...v1.0.0) (2026-11-11)
+# Changelog
+
+## [1.0.0](https://github.com/czprz/transmission-wireguard/compare/v0.9.5...v1.0.0) (2026-11-11)
 
 * feat!: enforce VPN-only egress with a chart-managed kill switch (#17) ([aa6d3eb](https://github.com/czprz/transmission-wireguard/commit/aa6d3eb112f830fb48ba38f49254bd85be3d5136)), closes [#17](https://github.com/czprz/transmission-wireguard/issues/17)
 
