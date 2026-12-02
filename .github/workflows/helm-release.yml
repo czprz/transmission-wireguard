@@ -25,7 +25,7 @@ name: Helm Release
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish, e.g. v1.1.0-alpha.1"
+        description: "Release tag to publish, e.g. v1.0.0-alpha.1"
         type: string
         required: true
       run-id:
