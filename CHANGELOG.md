@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.0-alpha.2](https://github.com/czprz/transmission-wireguard/compare/v1.0.0-alpha.1...v1.0.0-alpha.2) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* images.transmission.flavor is removed and refused; remove it from values files (docs/upgrading.md).
+
+### Features
+
+* one sidecar image and two workflows: CI and Release ([#69](https://github.com/czprz/transmission-wireguard/issues/69)) ([bab2078](https://github.com/czprz/transmission-wireguard/commit/bab2078547af43db2c4076c912ac718df4e9bc88))
+
 ## [1.0.0-alpha.1](https://github.com/czprz/transmission-wireguard/compare/v1.1.0-alpha.1...v1.0.0-alpha.1) (2026-12-02)
 
 
