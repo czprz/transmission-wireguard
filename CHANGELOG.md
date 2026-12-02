@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0-alpha.1](https://github.com/czprz/transmission-wireguard/compare/v1.1.0-alpha.1...v1.0.0-alpha.1) (2026-12-02)
+
+
+### Miscellaneous Chores
+
+* **release:** release 1.0.0-alpha.1 ([8be8fce](https://github.com/czprz/transmission-wireguard/commit/8be8fce675255bb0dedbb548843ac1cf49b479fb))
+
 ## [1.1.0-alpha.1](https://github.com/czprz/transmission-wireguard/compare/v1.0.0...v1.1.0-alpha.1) (2026-12-01)
 
 
