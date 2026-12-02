@@ -1,6 +1,6 @@
 # transmission-wireguard
 
-[![CI](https://github.com/czprz/transmission-wireguard/actions/workflows/helm-main.yml/badge.svg)](https://github.com/czprz/transmission-wireguard/actions/workflows/helm-main.yml)
+[![CI](https://github.com/czprz/transmission-wireguard/actions/workflows/ci.yml/badge.svg)](https://github.com/czprz/transmission-wireguard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/czprz/transmission-wireguard/blob/main/LICENSE)
 
 A Helm chart that runs [Transmission](https://transmissionbt.com/) behind a WireGuard client sidecar in the same Pod, with a kill switch: Transmission's traffic can only leave through the VPN, and if the tunnel goes down, it is blocked, not leaked. Keep your WireGuard config in a Kubernetes Secret, not in Git.
@@ -284,9 +284,9 @@ transmission:
 ## Images
 
 - **Sidecar:** `ghcr.io/czprz/twg-wireguard` (from [`image/wireguard`](https://github.com/czprz/transmission-wireguard/tree/main/image/wireguard)): `wg-quick`, iptables/nftables, iproute2, `resolvconf` and `natpmpc`, no init system, package manager or busybox network clients.
-- **Transmission:** `lscr.io/linuxserver/transmission` by default. With `images.transmission.flavor: minimal`, the chart's own non-root image (`ghcr.io/czprz/twg-transmission`, from [`image/transmission`](https://github.com/czprz/transmission-wireguard/tree/main/image/transmission)) runs Transmission with no capabilities and a read-only root filesystem. Its default is pinned by digest, like the others.
+- **Transmission:** `lscr.io/linuxserver/transmission`.
 
-Default images are pinned by digest; overriding `repository` or `tag` drops the default digest, so set `digest` too. Both of the chart's images are scanned on every change, rebuilt weekly for Alpine's fixes, signed with cosign and have a build provenance attestation. [docs/images.md](https://github.com/czprz/transmission-wireguard/blob/main/docs/images.md) has the details: keeping the linuxserver sidecar, the minimal image's ownership handling, and verification commands.
+Default images are pinned by digest; overriding `repository` or `tag` drops the default digest, so set `digest` too. The chart's sidecar image is scanned on every change and weekly for Alpine's fixes, and each release's is signed with cosign and has a build provenance attestation. [docs/images.md](https://github.com/czprz/transmission-wireguard/blob/main/docs/images.md) has the details: keeping the linuxserver sidecar, and verification commands.
 
 ### Verifying the chart
 
@@ -295,7 +295,7 @@ Releases from 1.0.0 on are signed with Sigstore (keyless, with the identity of t
 ```bash
 VERSION=1.0.0-alpha.1 # x-release-please-version
 cosign verify ghcr.io/czprz/transmission-wireguard:$VERSION \
-  --certificate-identity-regexp '^https://github\.com/czprz/transmission-wireguard/\.github/workflows/helm-release\.yml@refs/heads/main$' \
+  --certificate-identity-regexp '^https://github\.com/czprz/transmission-wireguard/\.github/workflows/(helm-release|release)\.yml@refs/heads/main$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 gh attestation verify oci://ghcr.io/czprz/transmission-wireguard:$VERSION --repo czprz/transmission-wireguard
 ```
@@ -339,7 +339,7 @@ Set `monitoring.prometheusRule.labels` to what your Prometheus selects rules by 
 - The web UI requires RPC credentials (`transmission.rpcAuth`) unless `allowAnonymous` is set. They stay in a Secret and reach Transmission only through its read-only `settings.json`.
 - The WireGuard sidecar is not privileged: it has only `NET_ADMIN` and `NET_RAW`, every other capability dropped, no privilege escalation and the runtime's seccomp profile. The sysctls it can't write itself (`net.ipv4.conf.all.src_valid_mark`, which `wg-quick` needs, and on IPv6 pod networks the router advertisement ones) are set by a privileged init container that exits within milliseconds (`wireguard.unprivileged.sysctls: initContainer`, the default). With `sysctls: pod` they go into the pod's `securityContext` instead and nothing runs privileged, but the kubelet must allow them (`--allowed-unsafe-sysctls`); on IPv6 pod networks add `blockRouterAdvertisements: true` there. `wireguard.unprivileged.enabled: false` brings back the privileged sidecar of 1.0.
 - `wireguard.env` may only set `TZ`, `PUID` and `PGID`: the sidecar's shell would run code from others (`BASH_ENV`, ...).
-- Transmission runs without network capabilities. The chart refuses a `transmission.securityContext` that is missing, privileged, doesn't drop `ALL`, or adds anything beyond file and user capabilities. Root in that container could otherwise bypass the kill switch: `NET_RAW` alone allows `SO_MARK` and raw sockets on `eth0`. With `images.transmission.flavor: minimal` it has no capabilities at all and never runs as root.
+- Transmission runs without network capabilities. The chart refuses a `transmission.securityContext` that is missing, privileged, doesn't drop `ALL`, or adds anything beyond file and user capabilities. Root in that container could otherwise bypass the kill switch: `NET_RAW` alone allows `SO_MARK` and raw sockets on `eth0`.
 - Anyone who can `kubectl exec` into the sidecar is root with `NET_ADMIN` there and can open the kill switch. So can anyone who can add an ephemeral container, which shares the pod's network namespace, with any profile that keeps the runtime's default `NET_RAW` (a packet socket on `eth0` skips netfilter). The kill switch's check fails while any packet socket is open in the pod, so the sidecar turns unready and the tunnel-down alert fires, but it can't stop one. Limit `pods/exec` and `pods/ephemeralcontainers` in the namespace.
 - `tests.enabled` adds a Role that lets the test pod exec into any pod in the namespace while `helm test` runs. An interrupted test can leave it behind: `kubectl delete role,rolebinding,serviceaccount -l app.kubernetes.io/instance=<release>`.
 

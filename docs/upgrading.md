@@ -4,6 +4,10 @@ Upgrade with your values file, or with `--reset-then-reuse-values` (Helm 3.14+).
 
 Installs older than 1.0 should read [Upgrading to 1.0](#upgrading-to-10) first: 1.0 turned the kill switch on unconditionally and refuses several old settings.
 
+## Upgrading to 1.0.0-alpha.2
+
+- **`images.transmission.flavor` is gone**, with the chart's minimal Transmission image (`ghcr.io/czprz/twg-transmission`). Transmission always runs from `lscr.io/linuxserver/transmission`, and a values file that still sets `flavor` is refused: remove it. With `flavor: minimal` you also had `PUID`/`PGID` own `/config` and `/data`; the linuxserver image keeps them that way, so nothing else changes.
+
 ## Upgrading to 1.1
 
 - **The sidecar image is now the chart's own `ghcr.io/czprz/twg-wireguard`** (see [docs/images.md](images.md)) instead of `linuxserver/wireguard`. Nothing to do unless you override `images.wireguard`. To keep the linuxserver image (or a mirror of it), set `repository`, `tag` and `digest` together, as [docs/images.md](images.md#keeping-the-linuxserver-sidecar) shows. A `repository` without a `tag`, or a linuxserver `tag` without a `repository`, is refused, since the chart's default tag only exists for its own image. A `digest` alone (say the linuxserver one) is looked up in `ghcr.io/czprz/twg-wireguard` and won't be found: remove it, or set the repository and tag with it. `wireguard.env` (`TZ`, `PUID`, `PGID`) is only read by the linuxserver image.
@@ -12,7 +16,7 @@ Installs older than 1.0 should read [Upgrading to 1.0](#upgrading-to-10) first: 
 - **RPC credentials set in `transmission.settings`** (`rpc-username`/`rpc-password`, the pre-1.0 way) now go into the chart's RPC Secret instead of the ConfigMap and the pod spec. `transmission.rpcAuth` is still the place for them.
 - **The pod rolls on an `rpcAuth` change only with an inline `wireguard.wg0Conf`.** The RPC Secret's checksum is now hashed with the WireGuard Secret, so it can't be used to guess the password offline; with `wireguard.existingSecret` there is nothing secret to hash it with, so it's left out: restart the pod (`kubectl rollout restart`) after changing `rpcAuth`.
 - **A `tunnel-address` init container** (the sidecar image) now copies only the `Address` lines of `wg0.conf` for the Transmission image's init container, which no longer gets the private key.
-- **New options**: `nameOverride`/`fullnameOverride`, `commonLabels`, Service `nodePort`, `externalTrafficPolicy`, `loadBalancerClass`, `loadBalancerSourceRanges` and IP families, `serviceAccountName`, `transmission.extraEnv`, `probes.liveness`/`probes.startup`, `persistence.annotations`/`labels`, `httpRoute` (Gateway API) and `images.transmission.flavor: minimal`. Resource names and selectors are unchanged.
+- **New options**: `nameOverride`/`fullnameOverride`, `commonLabels`, Service `nodePort`, `externalTrafficPolicy`, `loadBalancerClass`, `loadBalancerSourceRanges` and IP families, `serviceAccountName`, `transmission.extraEnv`, `probes.liveness`/`probes.startup`, `persistence.annotations`/`labels`, and `httpRoute` (Gateway API). Resource names and selectors are unchanged.
 - **Values that used to render the wrong thing are refused**: `persistence.type` other than `pvc`/`hostPath`, an Ingress without hosts, an issuer with neither an Ingress nor an HTTPRoute, and a download, incomplete or watch directory on no volume. An Ingress host without `paths` now routes the whole host.
 - **A ClusterIssuer's default name** now has the namespace in it (`<namespace>-<release>-transmission-wireguard-issuer`). Helm replaces the old one on upgrade: certificates it issued stay valid, and renewals use the new one. Set `issuer.name` to the old name to keep it.
 

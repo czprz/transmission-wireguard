@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the chart tooling used in CI (.github/workflows/helm-chart.yaml).
+# Installs the chart tooling used in CI (.github/workflows/ci.yml).
 # Keep versions in sync with the workflows.
 set -euo pipefail
 

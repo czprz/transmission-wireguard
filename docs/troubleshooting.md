@@ -29,6 +29,6 @@
 - **`Permission denied` from `wg`, `wg-quick` or `readlink` in the sidecar log?**
   - Recent Ubuntu hosts ship AppArmor profiles that attach to those binaries by path, and they apply inside containers too, privileged or not. Check with `sudo aa-status` on the node; disable the offending profile (`sudo aa-disable <profile>`) or use a node image without it.
 - **PVC/hostPath issues?**
-  - Check your storage class and access modes. With `images.transmission.flavor: minimal`, an NFS share must already be writable by `PUID`/`PGID` (see [images.md](images.md#the-minimal-transmission-image)).
+  - Check your storage class and access modes.
 - **`no signatures found` from cosign?**
   - Use cosign 2.6 or later: releases are signed in the newer bundle format.

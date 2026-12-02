@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # A reusable workflow's jobs may not ask for more permissions than each
 # caller grants it: GitHub refuses to start the caller at all
-# (startup_failure, no jobs), and actionlint doesn't check it. Helm Main
-# stopped running for that once.
+# (startup_failure, no jobs), and actionlint doesn't check it. The release
+# workflow stopped running for that once.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 - <<'PY'
