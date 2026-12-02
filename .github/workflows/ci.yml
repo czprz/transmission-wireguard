@@ -1,9 +1,11 @@
-name: Helm Chart
+name: CI
 
-# main runs it through helm-main.yml, which releases only if it passes. That
-# call grants contents: read and packages: read (the suites pull from GHCR
-# as the workflow), so no job here may ask for more permissions: GitHub
-# would refuse to start Helm Main (startup_failure).
+# Every pull request, weekly, and the release commit (release.yml calls it,
+# and releases only if it passes): lint, build the sidecar image, the leak
+# tests on that build (Docker and kind), the mutation test, and ci-passed,
+# the one check to require. release.yml's call grants contents: read and
+# packages: read, so no job here may ask for more permissions: GitHub would
+# refuse to start Release (startup_failure).
 on:
   pull_request:
   push:
@@ -20,10 +22,10 @@ permissions:
   contents: read
 
 # A newer push to a pull request replaces its older run. Runs of other
-# events (a push to dev, main's release gate) are never cancelled: main
+# events (a push to dev, the release commit) are never cancelled: main
 # releases only if its run finishes.
 concurrency:
-  group: helm-chart-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -58,7 +60,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
 
-  verify:
+  lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -106,12 +108,12 @@ jobs:
           tests/workflow-test.sh
 
 
-  # The chart's own images (image/wireguard, image/transmission), built once
-  # per commit on each architecture and saved as this run's artifact. Every
-  # leak test below loads them, and a release pushes these same images
-  # (helm-release.yml): what ships is what was tested.
-  images:
-    name: images (${{ matrix.arch }})
+  # The sidecar image (image/wireguard), built once per commit on each
+  # architecture and saved as this run's artifact. Every leak test below
+  # loads it, and a release pushes this same image (release.yml): what
+  # ships is what was tested.
+  build:
+    name: build (${{ matrix.arch }})
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
     runs-on: ${{ matrix.runner }}
@@ -128,28 +130,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
-      - name: Build the images
-        run: |
-          docker build -t twg-wireguard:ci image/wireguard
-          docker build -t twg-transmission:ci image/transmission
+      - name: Build the image
+        run: docker build -t twg-wireguard:ci image/wireguard
 
       # Fixable HIGH and CRITICAL vulnerabilities fail the run; the weekly
       # run rebuilds for Alpine's fixes.
-      - name: Scan the images
+      - name: Scan the image
         run: |
-          for image in twg-wireguard:ci twg-transmission:ci; do
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY}" image \
-              --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$image"
-          done
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY}" image \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress twg-wireguard:ci
         env:
-          # Pinned: the scanner runs with the images and the workflow's token around.
+          # Pinned: the scanner runs with the image and the workflow's token around.
           TRIVY: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
 
-      - name: Save the images
-        run: docker save -o "$RUNNER_TEMP/images.tar" twg-wireguard:ci twg-transmission:ci
+      - name: Save the image
+        run: docker save -o "$RUNNER_TEMP/images.tar" twg-wireguard:ci
 
-      # Kept as long as a release may still publish them (helm-release.yml).
-      - name: Upload the images
+      # Kept as long as a release may still publish it (release.yml).
+      - name: Upload the image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: images-${{ matrix.arch }}
@@ -161,13 +159,13 @@ jobs:
   # The Docker test runs on amd64 and arm64 (the images are multi-arch), and
   # once with the sidecar unprivileged (NET_ADMIN + NET_RAW and the
   # src_valid_mark sysctl, as the README documents).
-  e2e-docker:
-    name: e2e-docker (${{ matrix.runner }}, ${{ matrix.sidecar }}, ${{ matrix.part }})
+  test-docker:
+    name: test-docker (${{ matrix.runner }}, ${{ matrix.sidecar }}, ${{ matrix.part }})
     permissions:
       contents: read
       packages: read
     runs-on: ${{ matrix.runner }}
-    needs: [changes, verify, images]
+    needs: [changes, lint, build]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 45
     strategy:
@@ -199,14 +197,15 @@ jobs:
           TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
 
-      # This commit's images, from the images job: the ones a release pushes.
-      - name: Load the images
+      # This commit's sidecar image, from the build job: the one a release
+      # pushes.
+      - name: Load the image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: images-${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}
           path: ${{ runner.temp }}/images
 
-      - name: Load the images into Docker
+      - name: Load the image into Docker
         run: docker load -i "$RUNNER_TEMP/images/images.tar"
 
       - name: Load WireGuard kernel module
@@ -254,24 +253,35 @@ jobs:
 
   # The kind test runs on each NetworkPolicy implementation, on the oldest
   # Kubernetes the chart supports (1.29) up to the newest kind ships, with
-  # Helm 3 and Helm 4, and as an upgrade from the last release. kindnet runs
+  # Helm 3 and Helm 4, both sidecar modes, and upgrades from the last
+  # release, each setting on at least one leg (combined, so every pull
+  # request runs them all without waiting for runners). kindnet runs
   # dual-stack and adds the IPv6 checks. Calico stays on a Kubernetes version
   # its release supports. Each node image is the digest from its kind
   # release notes; kubectl matches the cluster's version.
-  e2e-kind:
-    name: e2e-kind (${{ matrix.cni }}, k8s ${{ matrix.k8s }}, helm ${{ matrix.helm }}${{ matrix.upgrade && ', upgrade' || '' }}${{ matrix.sidecar && format(', {0} sidecar', matrix.sidecar) || '' }}${{ matrix.transmission && format(', {0} transmission', matrix.transmission) || '' }}${{ matrix.arch && format(', {0}', matrix.arch) || '' }})
+  test-kind:
+    name: test-kind (${{ matrix.cni }}, k8s ${{ matrix.k8s }}, helm ${{ matrix.helm }}${{ matrix.upgrade && ', upgrade' || '' }}${{ matrix.sidecar && format(', {0} sidecar', matrix.sidecar) || '' }}${{ matrix.arch && format(', {0}', matrix.arch) || '' }})
     permissions:
       contents: read
       packages: read
     runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
-    needs: [changes, verify, images]
+    needs: [changes, lint, build]
     if: needs.changes.outputs.e2e == 'true'
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          # arm64: the default sidecar on an arm64 runner, dual-stack.
+          # The defaults, dual-stack.
+          - cni: kindnet
+            ipv6: 1
+            k8s: "1.37"
+            kind: v0.33.0
+            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+            kubectl: v1.37.0
+            kubectl_sha256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
+            helm: v4.3.1
+          # The same on an arm64 runner.
           - cni: kindnet
             ipv6: 1
             k8s: "1.37"
@@ -282,14 +292,7 @@ jobs:
             helm: v4.3.1
             runner: ubuntu-24.04-arm
             arch: arm64
-          - cni: kindnet
-            ipv6: 1
-            k8s: "1.37"
-            kind: v0.33.0
-            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-            kubectl: v1.37.0
-            kubectl_sha256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
-            helm: v4.3.1
+          # The oldest Kubernetes and Helm the chart supports.
           - cni: kindnet
             ipv6: 1
             k8s: "1.29"
@@ -298,6 +301,8 @@ jobs:
             kubectl: v1.29.14
             kubectl_sha256: a4902c8a454a3678d589b51d95d810ec84791c03ed6b5779969df559c9c0357e
             helm: v3.14.4
+          # Calico's NetworkPolicy, as an upgrade from the last release tag
+          # with Helm 3, as its users would run it.
           - cni: calico
             ipv6: 0
             k8s: "1.32"
@@ -306,6 +311,7 @@ jobs:
             kubectl: v1.32.2
             kubectl_sha256: 4f6a959dcc5b702135f8354cc7109b542a2933c46b808b248a214c1f69f817ea
             helm: v3.22.1
+            upgrade: true
           - cni: cilium
             ipv6: 0
             k8s: "1.34"
@@ -315,7 +321,10 @@ jobs:
             kubectl_sha256: 8efbb9435132a190920eb65a47a8c1ecf755ad85ab57a600c9bedbab460bb7a8
             helm: v4.3.1
           # wireguard.unprivileged.sysctls=pod: nothing privileged, dual-stack
-          # so the router advertisement sysctls are set too.
+          # so the router advertisement sysctls are set too. As an upgrade
+          # with Helm 4, which installs with server-side apply and cannot
+          # switch the Deployment to Recreate: the README's upgrade note says
+          # to add --server-side=false once.
           - cni: kindnet
             ipv6: 1
             k8s: "1.37"
@@ -325,6 +334,8 @@ jobs:
             kubectl_sha256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
             helm: v4.3.1
             sidecar: unprivileged
+            upgrade: true
+            upgrade_flags: --server-side=false
           # The privileged sidecar of 1.0 (wireguard.unprivileged.enabled=false);
           # every other leg runs the default, sysctls from an init container.
           - cni: kindnet
@@ -336,51 +347,6 @@ jobs:
             kubectl_sha256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
             helm: v4.3.1
             sidecar: privileged
-          # The minimal Transmission image (images.transmission.flavor=minimal)
-          # on both architectures a release publishes.
-          - cni: kindnet
-            ipv6: 1
-            k8s: "1.37"
-            kind: v0.33.0
-            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-            kubectl: v1.37.0
-            kubectl_sha256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
-            helm: v4.3.1
-            transmission: minimal
-          - cni: kindnet
-            ipv6: 1
-            k8s: "1.37"
-            kind: v0.33.0
-            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-            kubectl: v1.37.0
-            kubectl_sha256: 922df28df248cc00a9e025f947704f1d1482de64ece54cfe57e61f19eaf1eef3
-            helm: v4.3.1
-            runner: ubuntu-24.04-arm
-            arch: arm64
-            transmission: minimal
-          # Upgrades from the last release tag, as its users would run them.
-          - cni: kindnet
-            ipv6: 1
-            k8s: "1.37"
-            kind: v0.33.0
-            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-            kubectl: v1.37.0
-            kubectl_sha256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
-            helm: v3.22.1
-            upgrade: true
-          # Helm 4 installs with server-side apply, which cannot switch the
-          # Deployment to Recreate; the README's upgrade note says to add
-          # --server-side=false once.
-          - cni: kindnet
-            ipv6: 1
-            k8s: "1.37"
-            kind: v0.33.0
-            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
-            kubectl: v1.37.0
-            kubectl_sha256: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
-            helm: v4.3.1
-            upgrade: true
-            upgrade_flags: --server-side=false
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
@@ -395,14 +361,15 @@ jobs:
           TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
 
-      # This commit's images, from the images job: the ones a release pushes.
-      - name: Load the images
+      # This commit's sidecar image, from the build job: the one a release
+      # pushes.
+      - name: Load the image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: images-${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}
           path: ${{ runner.temp }}/images
 
-      - name: Load the images into Docker
+      - name: Load the image into Docker
         run: docker load -i "$RUNNER_TEMP/images/images.tar"
 
       - name: Load WireGuard kernel module
@@ -446,7 +413,7 @@ jobs:
       - name: Create kind cluster (${{ matrix.cni }}, k8s ${{ matrix.k8s }})
         run: |
           NODE_IMAGE="${{ matrix.node }}" tests/e2e/kind-cluster.sh ${{ matrix.cni }}
-          kind load docker-image twg-wireguard:ci twg-transmission:ci
+          kind load docker-image twg-wireguard:ci
 
       # The API server validates the manifests, unknown fields included.
       # (The helm test pod needs its ServiceAccount to exist; the cluster
@@ -486,7 +453,6 @@ jobs:
           IPV6: ${{ matrix.ipv6 }}
           SIDECAR: ${{ matrix.sidecar }}
           SIDECAR_IMAGE: twg-wireguard:ci
-          TRANSMISSION_IMAGE: ${{ matrix.transmission == 'minimal' && 'twg-transmission:ci' || '' }}
           UPGRADE_FROM: ${{ matrix.upgrade && format('{0}/previous', runner.temp) || '' }}
           UPGRADE_FLAGS: ${{ matrix.upgrade_flags }}
           JUNIT_DIR: ${{ runner.temp }}/junit
@@ -506,20 +472,111 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: junit-kind-${{ matrix.cni }}-${{ matrix.k8s }}-${{ matrix.helm }}${{ matrix.upgrade && '-upgrade' || '' }}${{ matrix.sidecar && format('-{0}', matrix.sidecar) || '' }}${{ matrix.transmission && format('-{0}', matrix.transmission) || '' }}${{ matrix.arch && format('-{0}', matrix.arch) || '' }}
+          name: junit-kind-${{ matrix.cni }}-${{ matrix.k8s }}-${{ matrix.helm }}${{ matrix.upgrade && '-upgrade' || '' }}${{ matrix.sidecar && format('-{0}', matrix.sidecar) || '' }}${{ matrix.arch && format('-{0}', matrix.arch) || '' }}
           path: ${{ runner.temp }}/junit
           if-no-files-found: ignore
 
-  # Each firewall rule turned off must fail the Docker leak test. Only on
-  # pull requests (weekly on its own), and only after the leak test passed:
-  # its jobs then never take runners the leak tests are waiting for, and it
-  # never runs against a suite that already fails.
-  mutation:
-    needs: [changes, e2e-docker]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.e2e == 'true'
-    uses: ./.github/workflows/kill-switch-mutation.yml
+  # The mutation test: each firewall rule turned off must make the Docker
+  # leak test fail (rules in tests/e2e/mutation-baseline.txt may survive).
+  # After test-docker passed, so its jobs never take runners the leak tests
+  # wait for, nor run against a suite that already fails. Pull requests run
+  # every mutant when the leak test or the sidecar image changed, those on
+  # changed lines of files/firewall.sh when only that did, and none
+  # otherwise; the weekly and manual runs run every mutant; the release
+  # commit (a push) none.
+  mutants:
+    needs: [changes, test-docker]
+    if: needs.changes.outputs.e2e == 'true' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      batches: ${{ steps.list.outputs.batches }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+        with:
+          fetch-depth: 0
 
-  # What helm-main.yml's release job needs, checked before a merge rather
+      # At most 6 batches, all running at once: each job sets up the Docker
+      # test once per mutant, and the run takes as long as its slowest
+      # batch. Mutants are dealt out round-robin, the baseline's first (they
+      # survive, so each runs the whole suite), so no batch collects the
+      # slow ones. Neighbouring rules, which tend to be caught by the same
+      # late check, end up in different batches too.
+      - name: List mutants
+        id: list
+        run: |
+          mode=all
+          if [ "$EVENT" = pull_request ]; then
+            mode=none
+            while read -r f; do
+              case $f in
+                tests/e2e/docker/* | tests/e2e/docker-test.sh | tests/e2e/mutation-test.sh | tests/e2e/mutation-baseline.txt | \
+                  tests/e2e/package.json | tests/e2e/package-lock.json | image/wireguard/* | .github/workflows/ci.yml)
+                  mode=all ;;
+                files/firewall.sh) [ "$mode" = all ] || mode=changed ;;
+              esac
+            done < <(git diff --name-only "$BASE_SHA" HEAD)
+          fi
+          echo "Mutants to run: $mode"
+          case $mode in
+            all) lines=$(tests/e2e/mutation-test.sh --list --slow-first) ;;
+            changed) lines=$(tests/e2e/mutation-test.sh --list --changed "$BASE_SHA" --slow-first) ;;
+            none) lines="" ;;
+          esac
+          echo "Mutants: ${lines//$'\n'/ }"
+          # Assigned first, so a jq error fails the step.
+          batches=$(jq -cRs 'split("\n") | map(select(length > 0)) | length as $l | ([$l, 6] | min) as $n |
+            [range(0; $n) as $i | [range($i; $l; $n) as $j | .[$j]] | join(" ")]' <<<"$lines")
+          echo "batches=$batches" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
+  mutation:
+    name: mutation (${{ matrix.lines }})
+    needs: mutants
+    if: needs.mutants.outputs.batches != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        lines: ${{ fromJSON(needs.mutants.outputs.batches) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+
+      - name: Load WireGuard kernel module
+        run: sudo modprobe wireguard
+
+      # This commit's sidecar image, from the build job: with natpmpc, so
+      # the port-forwarding rules have checks that can kill their mutants.
+      - name: Load the image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: images-amd64
+          path: ${{ runner.temp }}/images
+
+      - name: Load the image into Docker
+        run: docker load -i "$RUNNER_TEMP/images/images.tar"
+
+      # As for the leak tests: the runner's AppArmor profiles break wg-quick.
+      - name: Unload host AppArmor profiles
+        run: sudo aa-teardown || sudo systemctl stop apparmor || true
+
+      - name: Install bats
+        run: npm ci --prefix tests/e2e --no-audit --no-fund
+
+      - name: Leak test without each of firewall.sh lines ${{ matrix.lines }}
+        run: |
+          set -o pipefail
+          tests/e2e/mutation-test.sh ${{ matrix.lines }} | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          SIDECAR_IMAGE: twg-wireguard:ci
+
+  # What release.yml's release job needs, checked before a merge rather
   # than after it: the config (release-please reads it from main, so the
   # dry run alone can't test a PR's), the manifest's version against
   # Chart.yaml, and release-please itself against the repository.
@@ -563,25 +620,28 @@ jobs:
           CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
 
   # Not a test: the merge gate. Require this one job in branch protection,
-  # because GitHub counts a skipped job (e2e after a failed verify) as passed.
+  # because GitHub counts a skipped job (a test after a failed lint) as passed.
   ci-passed:
     if: always()
-    needs: [changes, verify, images, release-check, e2e-docker, e2e-kind, mutation]
+    needs: [changes, lint, build, release-check, test-docker, test-kind, mutants, mutation]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Skipped counts only for the image builds, leak tests and mutation
-      # test when changes found nothing for them to test, and for the
-      # mutation test outside pull requests.
+      # Skipped counts only for the build, the leak tests and the mutation
+      # test when changes found nothing for them to test, for the mutation
+      # test on the release commit (a push), and for mutation when there
+      # were no mutants to run.
       - name: Every test job passed
         run: |
           jq -e --arg event "$EVENT" '
             (.changes.outputs.e2e == "true") as $e2e
+            | (.mutants.outputs.batches == "[]") as $no_mutants
             | to_entries
             | all(.value.result == "success" or
                   (.value.result == "skipped" and
-                   ((($e2e | not) and (.key | IN("images", "e2e-docker", "e2e-kind", "mutation"))) or
-                    (.key == "mutation" and $event != "pull_request"))))
+                   ((($e2e | not) and (.key | IN("build", "test-docker", "test-kind", "mutants", "mutation"))) or
+                    ($event == "push" and (.key | IN("mutants", "mutation"))) or
+                    ($no_mutants and .key == "mutation"))))
           ' <<<"$NEEDS" >/dev/null || { echo "$NEEDS"; exit 1; }
         env:
           NEEDS: ${{ toJSON(needs) }}

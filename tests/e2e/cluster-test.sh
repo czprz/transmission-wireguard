@@ -23,9 +23,8 @@
 #                     its sysctls set for the pod (the cluster scripts
 #                     allow them on the kubelet). Default: the chart's own
 #                     default (sysctls from an init container).
-#   SIDECAR_IMAGE, TRANSMISSION_IMAGE  images built here and loaded into the
-#                     cluster (image/wireguard, image/transmission as the
-#                     minimal flavor)
+#   SIDECAR_IMAGE     the sidecar image built here (image/wireguard) and
+#                     loaded into the cluster
 #   UPGRADE_FROM=<chart dir>  installs that chart (an earlier release, with
 #                     its defaults and a PVC) and upgrades it to this one, so
 #                     every check runs on an upgraded release; UPGRADE_FLAGS

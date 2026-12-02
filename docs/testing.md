@@ -1,16 +1,15 @@
 # Testing
 
-CI tests every change, and every week, on these combinations (`.github/workflows/helm-chart.yaml`):
+CI tests every change, and every week, on these combinations (`.github/workflows/ci.yml`):
 
 | Kubernetes | Helm | CNI | Also |
 |---|---|---|---|
 | 1.29 | 3.14 | kindnet | the oldest supported versions |
-| 1.32 | 3.22 | Calico | |
+| 1.32 | 3.22 | Calico | upgrade from the last release |
 | 1.34 | 4.3 | Cilium | |
-| 1.37 | 3.22 | kindnet | upgrade from the last release |
-| 1.37 | 4.3 | kindnet | fresh install, upgrade from the last release, the privileged sidecar, sysctls set for the pod, and on arm64 |
+| 1.37 | 4.3 | kindnet | fresh install on amd64 and arm64, the privileged sidecar, and sysctls set for the pod as an upgrade from the last release |
 
-The kill switch itself is also tested on Docker: on amd64 with a privileged and an unprivileged sidecar, and on arm64. The minimal Transmission image runs the cluster suite on amd64 and arm64.
+The kill switch itself is also tested on Docker: on amd64 with a privileged and an unprivileged sidecar, and on arm64.
 
 ## Running the tests
 
@@ -23,12 +22,12 @@ The kill switch itself is also tested on Docker: on amd64 with a privileged and 
 
 Each check is one named bats test. In CI a skipped check fails the job unless its reason is expected for that run (`tests/e2e/junit-check.sh`): no upgrade, no IPv6 on an IPv4-only cluster, the other sidecar mode's router advertisement check, or Transmission sending no shutdown announce, a path a later check forces. A suite builds its environment once; every test leaves it healthy, so one failure does not hide the next. `FILTER='<name>'` runs only the matching checks, after a fresh setup, for example `make e2e-docker FILTER='UDP leaves'`. CI shows each failed check by name in the run's summary and keeps the JUnit report. [ARCHITECTURE.md](../ARCHITECTURE.md#threats-and-the-tests-that-cover-them) maps each threat to the tests that cover it.
 
-CI runs on every pull request, on pushes to `dev` and `main`, and weekly:
+CI runs on every pull request, on pushes to `dev`, on the release commit, and weekly:
 - **The Docker suite:** on amd64 and arm64, and once with the sidecar unprivileged (`make e2e-docker SIDECAR=unprivileged`).
 - **The cluster suite, on kind:**
   - on Kubernetes 1.29 (the oldest the chart supports) up to 1.37;
   - on kindnet, Calico and Cilium;
   - with Helm 3 and Helm 4;
   - with the default sidecar (sysctls from an init container), and once each with the privileged sidecar and with sysctls set for the pod (dual-stack);
-  - as an upgrade from the last release, with Helm 3 and with Helm 4.
-- **The mutation test:** weekly with every mutant; on pull requests only the mutants on lines they change in `files/firewall.sh`, or all of them if the Docker suite changes.
+  - as an upgrade from the last release, with Helm 3 (on Calico) and with Helm 4 (with sysctls set for the pod).
+- **The mutation test:** after the Docker suite passed; weekly with every mutant; on pull requests only the mutants on lines they change in `files/firewall.sh`, or all of them if the Docker suite or the sidecar image changes.

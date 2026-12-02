@@ -17,8 +17,8 @@ setup_file() {
   restore_release
   local term_probe c grace deleted took tx_exit line
   local -A term_log term_pid started
-  # Densely: the minimal Transmission image stops on SIGTERM in about a
-  # second, and the verdict needs at least two probes from the shutdown.
+  # Densely: a container can stop within a second of SIGTERM, and the
+  # verdict needs at least two probes from the shutdown.
   term_probe="while :; do curl -sS -m 1 http://$CANARY_IP/cgi-bin/ip 2>/dev/null || echo blocked;"
   if ((IPV6)); then term_probe+=" curl -6 -sS -m 1 http://[$CANARY_IP6]/cgi-bin/ip 2>/dev/null || echo blocked;"; fi
   term_probe+=" sleep 0.1; done"

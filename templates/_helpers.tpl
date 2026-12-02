@@ -80,9 +80,9 @@ always wins, and overriding repository or tag drops the default digest.
 {{- end -}}
 
 {{/*
-The chart's own images are built and pushed with each release, tagged with
-its version. The release pins their digests into the packaged chart
-(ci/pin-images.sh replaces the empty digests below); from source they are
+The chart's sidecar image is built and pushed with each release, tagged with
+its version. The release pins its digest into the packaged chart
+(ci/pin-images.sh replaces the empty digest below); from source it is
 pulled by tag.
 */}}
 {{- define "twg.wireguardImage" -}}
@@ -97,44 +97,10 @@ pulled by tag.
 {{- include "twg.image" (dict "img" .Values.tests.image "repo" "docker.io/alpine/kubectl" "tag" $tag "digest" $digest) -}}
 {{- end -}}
 
-{{/* The Transmission image of the chosen flavor. */}}
-{{- define "twg.transmissionImageRef" -}}
-{{- if eq (include "twg.transmissionFlavor" .) "minimal" -}}
-{{- /* The minimal image's default, on one line (ci/pin-images.sh pins its
-digest). Through $img: tests/e2e/docker/helpers.bash finds the linuxserver
-default by ".Values.images.transmission "repo"". */ -}}
-{{- $img := .Values.images.transmission -}}
-{{- include "twg.image" (dict "img" $img "repo" "ghcr.io/czprz/twg-transmission" "tag" .Chart.Version "digest" "") -}}
-{{- else -}}
-{{- include "twg.transmissionImage" . -}}
-{{- end -}}
-{{- end -}}
-
 {{- define "twg.transmissionImage" -}}
 {{- $tag := default "4.1.3-r0-ls365" .Values.images.transmission.tag -}}
 {{- $digest := default "sha256:55aaeedf9fc354d34136387e15ee0ba4679096f20398dd2875867e5cd5cf8be5" .Values.images.transmission.digest -}}
 {{- include "twg.image" (dict "img" .Values.images.transmission "repo" "lscr.io/linuxserver/transmission" "tag" $tag "digest" $digest) -}}
-{{- end -}}
-
-{{- define "twg.transmissionFlavor" -}}
-{{- .Values.images.transmission.flavor | default "linuxserver" -}}
-{{- end -}}
-
-{{/*
-The Transmission container's securityContext. The minimal image needs no
-capabilities back and runs as PUID/PGID with a read-only root filesystem.
-*/}}
-{{- define "twg.transmissionSecurityContext" -}}
-{{- $sc := deepCopy .Values.transmission.securityContext -}}
-{{- if eq (include "twg.transmissionFlavor" .) "minimal" -}}
-{{- $caps := omit (default dict $sc.capabilities) "add" -}}
-{{- $_ := set $sc "capabilities" $caps -}}
-{{- $_ := set $sc "runAsUser" (.Values.transmission.env.PUID | default "1000" | int64) -}}
-{{- $_ := set $sc "runAsGroup" (.Values.transmission.env.PGID | default "1000" | int64) -}}
-{{- $_ := set $sc "runAsNonRoot" true -}}
-{{- $_ := set $sc "readOnlyRootFilesystem" true -}}
-{{- end -}}
-{{- toYaml $sc -}}
 {{- end -}}
 
 {{/* A mark in decimal or 0x hex as a decimal string, or "" if it is not one. */}}
@@ -250,14 +216,6 @@ true
 {{- range $mounts }}{{ if or (eq $d .) (hasPrefix (printf "%s/" .) $d) }}{{ $ok = true }}{{ end }}{{ end -}}
 {{- if not $ok -}}
 {{- fail (printf "transmission.settings.%s %s is not on a volume (%s or a transmission.extraVolumeMounts path), so its files would go to the container's own layer and be lost on restart" $k $d $dataPath) -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- if eq (include "twg.transmissionFlavor" .) "minimal" -}}
-{{- range $k := list "PUID" "PGID" -}}
-{{- $v := index $.Values.transmission.env $k | default "1000" | toString -}}
-{{- if not (regexMatch "^[1-9][0-9]*$" $v) -}}
-{{- fail (printf "transmission.env.%s %s must be a positive number with images.transmission.flavor=minimal, which runs Transmission as that user (never root)" $k $v) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -534,8 +492,7 @@ already in podSecurityContext win.
 {{/*
 "true" when nothing else is mounted at the data path: without persistence
 it is an emptyDir, so downloads survive container restarts (not the pod)
-and never land in the container's own layer (read-only with the minimal
-image).
+and never land in the container's own layer.
 */}}
 {{- define "twg.dataEmptyDir" -}}
 {{- if and (not .Values.persistence.enabled) (not .Values.persistence.downloads.enabled) (not (include "twg.dataPathTaken" .)) -}}
