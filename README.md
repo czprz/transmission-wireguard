@@ -320,6 +320,8 @@ kubectl -n transmission exec deploy/transmission-transmission-wireguard -c trans
    curl -sk -m 5 -o /dev/null --interface "if!eth0" "https://$h:$KUBERNETES_SERVICE_PORT/version"; echo "curl exit $?"'
 ```
 
+`ip route show table all` in the pod also lists `default via <gateway> dev eth0 table 1000`. That is the pod's original default route, saved by the sidecar so it can put it back after a crashed tunnel; no `ip rule` points at table 1000, so no traffic is routed by it.
+
 ## Monitoring
 
 With the Prometheus Operator, kube-state-metrics and the kubelet's volume stats scraped (kube-prometheus-stack does all three), `monitoring.prometheusRule.enabled: true` adds alerts:
